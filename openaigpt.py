@@ -2,12 +2,16 @@ import os
 from datetime import datetime
 from dotenv import load_dotenv
 import openai
+from . import budget
 
 load_dotenv()
 openai.api_key = os.getenv('OPENAI_API_KEY')
 
 training_end = {'gpt-4o': '2023-10', 'gpt-4o-mini': '2023-10', 'gpt-4-turbo-preview': '2023-04', 'gpt-4': '2021-09',
                 'gpt-3.5-turbo-0125': '2021-09', 'gpt-3.5-turbo': '2021-09'}
+
+token_in_count = 0
+token_out_count = 0
 
 def fillin_training_end(messages, model):
     messages[0]['content'] = messages[0]['content'].replace("TRAINING_END", training_end.get(model, '2021-09'))
@@ -20,6 +24,15 @@ def single_prompt(prompt):
     return chat_response(messages)
 
 def chat_response(messages):
+    global token_in_count, token_out_count
+    token_in_count += budget.chat_tokens(messages)
     completion = openai.ChatCompletion.create(model='gpt-4o', messages=messages,
                                               stream=False, max_tokens=4096, temperature=1)
+    token_out_count += completion['usage']['completion_tokens']
     return completion['choices'][0]['message']['content']
+
+def allowed(tokencount):
+    return True
+
+def cost(intokens, outtokens):
+    return 2.50 * intokens / 1e6 + 10.00 * outtokens / 1e6

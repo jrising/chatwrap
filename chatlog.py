@@ -1,5 +1,5 @@
-def load_log(filepath):
-    messages = []
+def load_log(system_message, filepath):
+    messages = [{"role": "system", "content": system_message}]
     current_role = None
     current_message = None
     with open(filepath, 'r') as fp:
@@ -28,5 +28,5 @@ def save_log(filepath, messages):
                 before_user = False
 
             fp.write(f"**{message['role']}**:\n")
-            for line in messagetext.split("\n"):
+            for line in messagetext.strip().split("\n"):
                 fp.write(f"> {line}\n")
