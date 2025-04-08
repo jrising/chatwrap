@@ -1,0 +1,58 @@
+import time, copy, random
+from . import budget
+
+class BayesSelector:
+    def __init__(self, responders):
+        # Responders should be a list of objects each with allowed(), cost(messages), and chat_response(messages) methods
+        self.responders = responders
+        self.successes = {responder: 0 for responder in responders}
+        self.failures = {responder: 0 for responder in responders}
+        self.totaltime = {responder: 1 for responder in responders}
+        self.tokentime = {responder: 1e3 for responder in responders}
+        self.last_responder = None
+
+    def _weighted_probability(self, responder, tokens):
+        # Calculate a weighted probability of success based on past performance and cost.
+        # Success probability with Laplace smoothing.
+        success_prob = (self.successes[responder] + 1) / (self.successes[responder] + self.failures[responder] + len(self.responders))
+        totalcost = responder.cost(tokens, 4096) + tokens * (self.totaltime[responder] / self.tokentime[responder]) / 60. # $1 / minute
+        
+        return success_prob / totalcost
+
+    def chat_response(self, messages):
+        tokens = budget.chat_tokens(messages)
+
+        # Select responder based on weighted success probability over cost
+        probabilities = [(self._weighted_probability(responder, tokens) if responder.allowed(tokens) else 0) for responder in self.responders]
+        total_probability = sum(probabilities)
+        scaled_probabilities = [prob / total_probability for prob in probabilities]
+        
+        selected_responder = random.choices(self.responders, weights=scaled_probabilities)[0]
+        
+        self.last_responder = selected_responder
+        before = time.time()
+        response = selected_responder.chat_response(messages)
+        after = time.time()
+
+        self.totaltime[selected_responder] += after - before
+        self.tokentime[selected_responder] += tokens
+
+        return response
+
+    def success(self):
+        if self.last_responder is not None:
+            self.successes[self.last_responder] += 1
+
+    def failure(self):
+        if self.last_responder is not None:
+            self.failures[self.last_responder] += 1
+
+    def copy(self):
+        # Create a deep copy of the object, including a copy of successes and failures
+        return copy.deepcopy(self)
+
+    def __str__(self):
+        return "\n".join(
+            f"{responder}: Successes={self.successes[responder]}, Failures={self.failures[responder]}, Time / Token={self.totaltime[responder] / self.tokentime[responder]}"
+            for responder in self.responders)
+
