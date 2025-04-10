@@ -28,5 +28,8 @@ def save_log(filepath, messages):
                 before_user = False
 
             fp.write(f"**{message['role']}**:\n")
-            for line in messagetext.strip().split("\n"):
+            lines = messagetext.strip().split("\n")
+            while len(lines) > 1 and lines[-1] == '':
+                lines = lines[:-1]
+            for line in lines:
                 fp.write(f"> {line}\n")
