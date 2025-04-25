@@ -2,7 +2,7 @@ import time, copy, random
 from . import budget
 
 class BayesSelector:
-    def __init__(self, responders):
+    def __init__(self, responders, debug=False):
         # Responders should be a list of objects each with allowed(), cost(messages), and chat_response(messages) methods
         self.responders = responders
         self.successes = {responder: 0 for responder in responders}
@@ -10,6 +10,7 @@ class BayesSelector:
         self.totaltime = {responder: 1 for responder in responders}
         self.tokentime = {responder: 1e3 for responder in responders}
         self.last_responder = None
+        self.debug = debug
 
     def _weighted_probability(self, responder, tokens):
         # Calculate a weighted probability of success based on past performance and cost.
@@ -20,6 +21,10 @@ class BayesSelector:
         return success_prob / totalcost
 
     def chat_response(self, messages):
+        if self.debug:
+            prefix = " ".join([message['role'][0] + ":" + str(len(message['content'])) for message in messages[:-1]])
+            print(prefix + "\n" + messages[-1]['role'] + ": " + messages[-1]['content'])
+        
         tokens = budget.chat_tokens(messages)
 
         # Select responder based on weighted success probability over cost
@@ -37,6 +42,9 @@ class BayesSelector:
         self.totaltime[selected_responder] += after - before
         self.tokentime[selected_responder] += tokens
 
+        if self.debug:
+            print("assistant: " + response)
+        
         return response
 
     def success(self):
