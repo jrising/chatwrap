@@ -1,5 +1,8 @@
 def load_log(system_message, filepath):
-    messages = [{"role": "system", "content": system_message}]
+    if system_message:
+        messages = [{"role": "system", "content": system_message}]
+    else:
+        messages = []
     current_role = None
     current_message = None
     with open(filepath, 'r') as fp:
