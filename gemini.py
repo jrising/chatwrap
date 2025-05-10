@@ -1,18 +1,19 @@
 import os
 from dotenv import load_dotenv
-import google.generativeai as genai
+from google import genai
 from . import budget
 
 load_dotenv()
-genai.configure(api_key=os.getenv('GEMINI_API_KEY'))
-
-model = genai.GenerativeModel('gemini-1.5-flash')
+client = genai.Client(api_key=os.getenv('GEMINI_API_KEY'))
 
 def single_prompt(prompt):
-    response = model.generate_content(prompt)
+    response = client.models.generate_content(
+        model="gemini-2.0-flash", contents=prompt)
     return response.text
 
 def chat_response(messages):
+    chat = client.chats.create(model="gemini-2.0-flash")
+
     assert messages[-1]['role'] == 'user'
     chat = model.start_chat(history=[{"role": ("user" if message['role'] == 'user' else "model"),
                                       "parts": message['content']} for message in messages[:-1]])

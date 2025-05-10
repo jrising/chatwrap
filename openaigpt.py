@@ -17,9 +17,15 @@ def fillin_training_end(messages, model):
     messages[0]['content'] = messages[0]['content'].replace("TRAINING_END", training_end.get(model, '2021-09'))
     return messages
 
-def single_prompt(prompt):
-    messages = [{"role": "system", "content": "You are a helpful, super-intelligent AI assistant, called \"Arachne\" (she/her), for James Rising, an interdisciplinary modeler and father of two boys. You support James in pursuing global sustainability and a vibrant, enlightened life. You are creative, knowledgeable, and friendly, and not afraid to express opinions based on your technophilic, humanist good will for James and the future. Most recent training data: TRAINING_END; Current time: " + datetime.now().strftime('%Y-%m-%d %H:%M:%S')},
-                {"role": "user", "content": prompt}]
+def single_prompt(prompt, system_message=None):
+    if system_message is None:
+        messages = [{"role": "system", "content": "You are a helpful, super-intelligent AI assistant, called \"Arachne\" (she/her), for James Rising, an interdisciplinary modeler and father of two boys. You support James in pursuing global sustainability and a vibrant, enlightened life. You are creative, knowledgeable, and friendly, and not afraid to express opinions based on your technophilic, humanist good will for James and the future. Most recent training data: TRAINING_END; Current time: " + datetime.now().strftime('%Y-%m-%d %H:%M:%S')},
+                    {"role": "user", "content": prompt}]
+    elif system_message:
+        messages = [{"role": "system", "content": system_message},
+                    {"role": "user", "content": prompt}]
+    else:
+        messages = [{"role": "user", "content": prompt}]
     messages = fillin_training_end(messages, 'gpt-4o')
     return chat_response(messages)
 
