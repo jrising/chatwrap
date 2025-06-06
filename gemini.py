@@ -1,6 +1,7 @@
 import os
 from dotenv import load_dotenv
 from google import genai
+from google.genai import types
 from . import budget
 
 load_dotenv()
@@ -12,12 +13,11 @@ def single_prompt(prompt):
     return response.text
 
 def chat_response(messages):
-    chat = client.chats.create(model="gemini-2.0-flash")
-
     assert messages[-1]['role'] == 'user'
-    chat = model.start_chat(history=[{"role": ("user" if message['role'] == 'user' else "model"),
-                                      "parts": message['content']} for message in messages[:-1]])
-    return chat.send_message(messages[-1]['content'])
+    contents = [{"role": ("user" if message['role'] == 'user' else "model"),
+                 "parts": [{"text": message['content']}]} for message in messages]
+    output = client.models.generate_content(model="gemini-2.0-flash", contents=contents)
+    return output.candidates[0].content.parts[0].text
 
 rpm = budget.RateLimiter(budget=10, period=60) # actually 15 (but ignores multiple proc.)
 tpm = budget.RateLimiter(budget=6e5, period=60) # actually 1e6 (but miscalcs chat losses)

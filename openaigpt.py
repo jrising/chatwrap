@@ -1,11 +1,12 @@
 import os
 from datetime import datetime
 from dotenv import load_dotenv
-import openai
+from openai import OpenAI
+
+client = OpenAI(api_key=os.getenv('OPENAI_API_KEY'))
 from . import budget
 
 load_dotenv()
-openai.api_key = os.getenv('OPENAI_API_KEY')
 
 training_end = {'gpt-4o': '2023-10', 'gpt-4o-mini': '2023-10', 'gpt-4-turbo-preview': '2023-04', 'gpt-4': '2021-09',
                 'gpt-3.5-turbo-0125': '2021-09', 'gpt-3.5-turbo': '2021-09'}
@@ -32,10 +33,10 @@ def single_prompt(prompt, system_message=None):
 def chat_response(messages):
     global token_in_count, token_out_count
     token_in_count += budget.chat_tokens(messages)
-    completion = openai.ChatCompletion.create(model='gpt-4o', messages=messages,
+    completion = client.chat.completions.create(model='gpt-4o', messages=messages,
                                               stream=False, max_tokens=4096, temperature=1)
-    token_out_count += completion['usage']['completion_tokens']
-    return completion['choices'][0]['message']['content']
+    token_out_count += completion.usage.completion_tokens
+    return completion.choices[0].message.content
 
 def allowed(tokencount):
     return True
