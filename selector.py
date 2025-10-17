@@ -20,7 +20,7 @@ class BayesSelector:
         
         return success_prob / totalcost
 
-    def chat_response(self, messages):
+    def chat_response(self, messages, max_tokens=None):
         if self.debug:
             prefix = " ".join([message['role'][0] + ":" + str(len(message['content'])) for message in messages[:-1]])
             print(prefix + "\n" + messages[-1]['role'] + ": " + messages[-1]['content'])
@@ -36,7 +36,7 @@ class BayesSelector:
         
         self.last_responder = selected_responder
         before = time.time()
-        response = selected_responder.chat_response(messages)
+        response = selected_responder.chat_response(messages, max_tokens=max_tokens)
         after = time.time()
 
         self.totaltime[selected_responder] += after - before

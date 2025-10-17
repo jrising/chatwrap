@@ -30,12 +30,19 @@ def single_prompt(prompt, system_message=None):
     messages = fillin_training_end(messages, 'gpt-4o')
     return chat_response(messages)
 
-def chat_response(messages):
+def chat_response(messages, max_tokens=None):
     global token_in_count, token_out_count
     token_in_count += budget.chat_tokens(messages)
+    if max_tokens is None:
+        max_tokens = 4096
+    completion = client.chat.completions.create(model='gpt-4o', messages=messages,
+                                              stream=False, max_tokens=max_tokens, temperature=1)
+    token_out_count += completion.usage.completion_tokens
+    return completion.choices[0].message.content
+
+def chat_response_nobudget(messages):
     completion = client.chat.completions.create(model='gpt-4o', messages=messages,
                                               stream=False, max_tokens=4096, temperature=1)
-    token_out_count += completion.usage.completion_tokens
     return completion.choices[0].message.content
 
 def allowed(tokencount):

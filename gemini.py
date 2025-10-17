@@ -12,11 +12,16 @@ def single_prompt(prompt):
         model="gemini-2.0-flash", contents=prompt)
     return response.text
 
-def chat_response(messages):
+def chat_response(messages, max_tokens=None):
     assert messages[-1]['role'] == 'user'
     contents = [{"role": ("user" if message['role'] == 'user' else "model"),
                  "parts": [{"text": message['content']}]} for message in messages]
-    output = client.models.generate_content(model="gemini-2.0-flash", contents=contents)
+    if max_tokens is None:
+        output = client.models.generate_content(model="gemini-2.0-flash", contents=contents)
+    else:
+        generation_config = types.GenerateContentConfig(max_output_tokens=max_tokens)
+        output = client.models.generate_content(model="gemini-2.0-flash", contents=contents, config=generation_config)
+        
     return output.candidates[0].content.parts[0].text
 
 rpm = budget.RateLimiter(budget=10, period=60) # actually 15 (but ignores multiple proc.)
