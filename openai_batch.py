@@ -57,16 +57,17 @@ def check_batch(client, savefilepath):
 def main_flow(client, workfilepath, savefilepath, get_prompts):
     responses = {}
     if os.path.exists(savefilepath):
-        print("Checking batch.")
+        print("Checking OpenAI batch.")
         responses = check_batch(client, savefilepath)
         if responses:
             os.remove(savefilepath)
-            os.remove(workfilepath)
+            if os.path.exists(workfilepath):
+                os.remove(workfilepath)
 
     if not os.path.exists(savefilepath):
         prompts = get_prompts()
         if len(prompts) > 0:
-            print("Submitting batch.")
+            print("Submitting OpenAI batch.")
             submit_batch(client, workfilepath, savefilepath, prompts)
         
     print("Batch loop done.")
