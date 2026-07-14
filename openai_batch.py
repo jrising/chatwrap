@@ -33,11 +33,14 @@ def submit_batch(client, workfilepath, savefilepath, prompts):
     with open(savefilepath, 'wb') as fp:
         pickle.dump(batch, fp)
 
-def check_batch(client, savefilepath):
+def get_batch_status(client, savefilepath):
     with open(savefilepath, 'rb') as fp:
         batch = pickle.load(fp)
 
-    batch = client.batches.retrieve(batch.id)
+    return client.batches.retrieve(batch.id)
+        
+def check_batch(client, savefilepath):
+    batch = get_batch_status(client, savefilepath)
     if batch.status in ['failed', 'expired', 'cancelling', 'cancelled']:
         print("Batch status: " + batch.status)
     elif batch.status == 'completed':
@@ -63,6 +66,7 @@ def main_flow(client, workfilepath, savefilepath, get_prompts):
             os.remove(savefilepath)
             if os.path.exists(workfilepath):
                 os.remove(workfilepath)
+            return responses # record before going on
 
     if not os.path.exists(savefilepath):
         prompts = get_prompts()
@@ -72,3 +76,16 @@ def main_flow(client, workfilepath, savefilepath, get_prompts):
         
     print("Batch loop done.")
     return responses
+
+def check_status(client, workfilepath, savefilepath, get_prompts):
+    print("OpenAI batch status:")
+    if os.path.exists(savefilepath):
+        with open(workfilepath, 'r') as fp:
+            line_count = len(fp.readlines())
+        print(f"Batch pending: {line_count}")
+        print("Batch status: " + get_batch_status(client, savefilepath).status)
+    else:
+        print("No pending batch.")
+
+    prompts = get_prompts()
+    print(f"OpenAI remaining: {len(prompts)}")
