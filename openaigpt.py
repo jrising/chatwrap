@@ -3,10 +3,10 @@ from datetime import datetime
 from dotenv import load_dotenv
 from openai import OpenAI
 
+load_dotenv()
+
 client = OpenAI(api_key=os.getenv('OPENAI_API_KEY'))
 from . import budget
-
-load_dotenv()
 
 training_end = {'gpt-4o': '2023-10', 'gpt-4o-mini': '2023-10', 'gpt-4-turbo-preview': '2023-04', 'gpt-4': '2021-09',
                 'gpt-3.5-turbo-0125': '2021-09', 'gpt-3.5-turbo': '2021-09'}
