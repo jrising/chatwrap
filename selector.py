@@ -20,7 +20,7 @@ class BayesSelector:
         
         return success_prob / totalcost
 
-    def chat_response(self, messages):
+    def chat_response(self, messages, max_tokens=None):
         if self.debug:
             prefix = " ".join([message['role'][0] + ":" + str(len(message['content'])) for message in messages[:-1]])
             print(prefix + "\n" + messages[-1]['role'] + ": " + messages[-1]['content'])
@@ -29,23 +29,31 @@ class BayesSelector:
 
         # Select responder based on weighted success probability over cost
         probabilities = [(self._weighted_probability(responder, tokens) if responder.allowed(tokens) else 0) for responder in self.responders]
-        total_probability = sum(probabilities)
-        scaled_probabilities = [prob / total_probability for prob in probabilities]
-        
-        selected_responder = random.choices(self.responders, weights=scaled_probabilities)[0]
-        
-        self.last_responder = selected_responder
-        before = time.time()
-        response = selected_responder.chat_response(messages)
-        after = time.time()
 
-        self.totaltime[selected_responder] += after - before
-        self.tokentime[selected_responder] += tokens
-
-        if self.debug:
-            print("assistant: " + response)
+        while sum(probabilities) > 0:
+            total_probability = sum(probabilities)
+            scaled_probabilities = [prob / total_probability for prob in probabilities]
         
-        return response
+            selected_responder = random.choices(self.responders, weights=scaled_probabilities)[0]
+        
+            self.last_responder = selected_responder
+            try:
+                before = time.time()
+                response = selected_responder.chat_response(messages, max_tokens=max_tokens)
+                after = time.time()
+            except Exception as ex:
+                ## Problem with this responder; try another one
+                print(f"Failed to call {selected_responder}.")
+                probabilities[self.responders.index(selected_responder)] = 0
+                continue
+
+            self.totaltime[selected_responder] += after - before
+            self.tokentime[selected_responder] += tokens
+
+            if self.debug:
+                print("assistant: " + response)
+        
+            return response
 
     def success(self):
         if self.last_responder is not None:
