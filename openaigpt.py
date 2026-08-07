@@ -8,7 +8,8 @@ load_dotenv()
 client = OpenAI(api_key=os.getenv('OPENAI_API_KEY'))
 from . import budget
 
-training_end = {'gpt-4o': '2023-10', 'gpt-4o-mini': '2023-10', 'gpt-4-turbo-preview': '2023-04', 'gpt-4': '2021-09',
+training_end = {'gpt-5.4-nano': '2025-08', 'gpt-4o': '2023-10', 'gpt-4o-mini': '2023-10',
+                'gpt-4-turbo-preview': '2023-04', 'gpt-4': '2021-09',
                 'gpt-3.5-turbo-0125': '2021-09', 'gpt-3.5-turbo': '2021-09'}
 
 token_in_count = 0
@@ -27,22 +28,22 @@ def single_prompt(prompt, system_message=None):
                     {"role": "user", "content": prompt}]
     else:
         messages = [{"role": "user", "content": prompt}]
-    messages = fillin_training_end(messages, 'gpt-4o')
+    messages = fillin_training_end(messages, 'gpt-5.4-nano')
     return chat_response(messages)
 
 def chat_response(messages, max_tokens=None):
     global token_in_count, token_out_count
     token_in_count += budget.chat_tokens(messages)
     if max_tokens is None:
-        max_tokens = 4096
-    completion = client.chat.completions.create(model='gpt-4o', messages=messages,
-                                              stream=False, max_tokens=max_tokens, temperature=1)
+        max_tokens = 4096 # not currently used
+    completion = client.chat.completions.create(model='gpt-5.4-nano', messages=messages,
+                                              stream=False, temperature=1)
     token_out_count += completion.usage.completion_tokens
     return completion.choices[0].message.content
 
 def chat_response_nobudget(messages):
-    completion = client.chat.completions.create(model='gpt-4o', messages=messages,
-                                              stream=False, max_tokens=4096, temperature=1)
+    completion = client.chat.completions.create(model='gpt-5.4-nano', messages=messages,
+                                              stream=False, temperature=1)
     return completion.choices[0].message.content
 
 def allowed(tokencount):
