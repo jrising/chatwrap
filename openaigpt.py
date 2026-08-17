@@ -41,6 +41,30 @@ def chat_response(messages, max_tokens=None):
     token_out_count += completion.usage.completion_tokens
     return completion.choices[0].message.content
 
+def chat_response(messages, max_tokens=None):
+    global token_in_count, token_out_count
+    token_in_count += budget.chat_tokens(messages)
+    if max_tokens is None:
+        max_tokens = 4096 # not currently used
+    completion = client.chat.completions.create(model='gpt-5.4-nano', messages=messages,
+                                              stream=False, temperature=1)
+    token_out_count += completion.usage.completion_tokens
+    return completion.choices[0].message.content
+
+def stream_response(messages, max_tokens=None):
+    global token_in_count, token_out_count
+    token_in_count += budget.chat_tokens(messages)
+    if max_tokens is None:
+        max_tokens = 4096 # not currently used
+    completion = client.chat.completions.create(model="gpt-5.6-terra", messages=messages,
+                                                stream=True, max_completion_tokens=3000,
+                                                temperature=1, verbosity="low")
+    for line in completion:
+        if line.choices[0].delta.content:
+            token = line.choices[0].delta.content
+            token_out_count += 1
+            yield token
+
 def chat_response_nobudget(messages):
     completion = client.chat.completions.create(model='gpt-5.4-nano', messages=messages,
                                               stream=False, temperature=1)

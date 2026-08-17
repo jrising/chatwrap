@@ -55,6 +55,56 @@ class BayesSelector:
         
             return response
 
+    def stream_response(self, messages, max_tokens=None):
+        """Return a blocking iterator of streamed text chunks."""
+        if self.debug:
+            prefix = " ".join(
+                m["role"][0] + ":" + str(len(m["content"]))
+                for m in messages[:-1]
+            )
+            print(prefix + "\n" + messages[-1]["role"] + ": " + messages[-1]["content"])
+
+        tokens = budget.chat_tokens(messages)
+        probabilities = [
+            self._weighted_probability(responder, tokens)
+            if responder.allowed(tokens) else 0
+            for responder in self.responders
+        ]
+
+        while sum(probabilities) > 0:
+            total = sum(probabilities)
+            selected = random.choices(
+                self.responders,
+                weights=[p / total for p in probabilities],
+            )[0]
+
+            self.last_responder = selected
+            before = time.time()
+
+            try:
+                stream = selected.stream_response(messages, max_tokens=max_tokens)
+            except Exception:
+                print(f"Failed to start stream from {selected}.")
+                probabilities[self.responders.index(selected)] = 0
+                continue
+
+            def measured_stream():
+                try:
+                    for chunk in stream:
+                        yield chunk
+                except Exception:
+                    # Cannot safely switch models after visible output has begun.
+                    # Record failure through vote_down / explicit instrumentation.
+                    raise
+                finally:
+                    elapsed = time.time() - before
+                    self.totaltime[selected] += elapsed
+                    self.tokentime[selected] += tokens
+
+            return measured_stream()
+
+        raise RuntimeError("No responder was available.")
+
     def success(self):
         if self.last_responder is not None:
             self.successes[self.last_responder] += 1

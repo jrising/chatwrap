@@ -6,7 +6,7 @@ from . import budget
 
 load_dotenv()
 
-client = genai.Client(api_key=os.getenv('GEMINI_API_KEY'), location="global",
+client = genai.Client(api_key=os.getenv('GEMINI_API_KEY'),
                       http_options=types.HttpOptions(
                           retry_options=types.HttpRetryOptions(
                               initial_delay=1.0,
