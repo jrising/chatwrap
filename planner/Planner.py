@@ -1,12 +1,12 @@
 import random, uuid
 from dataclasses import dataclass
 from typing import Any, Callable
-from chatwrap import selector, openaigpt
-from utils import fillin_training_end
+from .. import selector, openaigpt
 
 @dataclass
 class PlannerContext:
     user_id_for_memory: str
+    current_timestamp: float
     history_list_raw_data: str = ""
 
 @dataclass
@@ -61,33 +61,7 @@ class Planner:
         self.response_responders = {}
 
     def stream_response(self, messages, max_tokens=None, context=None):
-        messages = fillin_training_end(messages, '')
-        messages_to_send = [dict(message) for message in messages]
-
-        memory_tool = self.tools.get("retrieve_memory_context")
-        if memory_tool and context is not None:
-            strategy = random.choice(memory_tool.config["options"]["strategy"])
-
-            history_text = memory_tool.fn(
-                messages=messages,
-                context=context,
-                config={
-                    **memory_tool.config.get("defaults", {}),
-                    "strategy": strategy,
-                })
-
-            if history_text:
-                # Keep memory model-visible, but separate from core instructions.
-                messages_to_send.insert(1, {
-                    "role": "system",
-                    "content": (
-                        "The following is retrieved conversational memory. "
-                        "Use it only when relevant.\n\n"
-                        + history_text
-                    ),
-                })
-
-        chunks = self.selector.stream_response(messages_to_send, max_tokens=max_tokens)
+        chunks = self.selector.stream_response(messages, max_tokens=max_tokens)
 
         response_id = str(uuid.uuid4())
         responder = self.selector.last_responder
