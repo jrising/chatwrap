@@ -1,5 +1,5 @@
 import time
-from .planner import calculate_tool
+from .planner.tools import calculate_tool
 from .planner.Planner import Planner, PlannerContext
 
 Planner.register_tool(**calculate_tool.calculator_info)

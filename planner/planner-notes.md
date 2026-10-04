@@ -620,3 +620,60 @@ Event log ◄──────── operation workers / tool adapters
    of full tool results, but permanently keeping track of "source
    materials": the exact excerpts from tool results that matter to the
    final responses.
+
+## Here is the structure of files that have been created:
+
+example.py                      # Script that tests planner
+
+adapters/
+├── __init__.py
+├── base.py                     # ModelAdapter protocol
+├── openai.py
+└── gemini.py
+
+planner/
+├── __init__.py                 # Public exports: Planner, Response, StreamResponse, etc.
+├── planner.py                  # Main synchronous facade / compatibility API
+├── types.py                    # Shared dataclasses and protocols
+├── registry.py                 # Versioned model/tool/plan registration
+├── responders.py               # Responder protocol and concrete plan responders
+├── plans.py                    # Plan templates, PlanSpec, configured tool variants
+├── selection.py                # Policy interface + BayesSelector adapter
+├── context.py                  # Effective-message construction and provenance controls
+├── feedback.py                 # Response attribution and vote/feedback recording
+├── metrics.py                  # Cost, tokens, latency, failure measurements
+├── persistence.py              # Repository interfaces; in-memory implementation initially
+├── evaluation.py               # Quality/risk evidence and offline evaluation records
+├── async_api.py                # poll(), ongoing(), async_status() compatibility layer
+│
+├── workflow/
+│   ├── __init__.py
+│   ├── models.py               # Operation, Artifact, Dependency, Workflow DAG
+│   ├── scheduler.py            # DAG readiness and continuation scheduling
+│   ├── workers.py              # Operation execution abstraction
+│   ├── events.py               # Append-only event types/log interface
+│   ├── reducer.py              # Event -> durable conversation/workspace state
+│   └── delivery.py             # DeliveryPolicy and async assistant updates
+│
+├── tools/
+│   ├── __init__.py
+│   ├── base.py                 # Tool protocol and typed ToolResult
+│   ├── calculator.py
+│   ├── memory.py
+│   └── search.py
+│
+└── tests/
+    ├── test_planner.py
+    ├── test_selection.py
+    ├── test_streaming.py
+    ├── test_feedback.py
+    ├── test_context.py
+    └── test_workflow.py
+
+Key core types in types.py:
+
+ModelSpec, ToolSpec, PlanSpec, Responder
+ResponseRecord: response ID, plan/version IDs, timestamps, costs, latency, status
+Provenance: source, tool version, artifact ID, trust level
+ToolResult: typed artifacts rather than raw text alone
+PlannerContext: retain your current fields, expanding gradually
