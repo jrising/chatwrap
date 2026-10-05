@@ -20,14 +20,9 @@ from copy import deepcopy
 from threading import RLock
 from typing import Any, Mapping, Protocol, Sequence, runtime_checkable
 
-from .types import FeedbackEvent, ResponseRecord
-from .types import Artifact, ExecutionRun, FeedbackEvent, ResponseRecord, StatePatch
+from .types import FeedbackEvent, ResponseRecord, ModelCallTrace
+from .types import Artifact, ExecutionRun, FeedbackEvent, ResponseRecord, StatePatch, ToolCallTrace
 from typing import TYPE_CHECKING
-
-if TYPE_CHECKING:
-    from .workflow.events import Event
-    from .workflow.models import Operation
-
 
 @runtime_checkable
 class PlannerRepository(Protocol):
@@ -39,6 +34,16 @@ class PlannerRepository(Protocol):
     def get_execution_run(self, run_id: str) -> ExecutionRun | None: ...
     def execution_runs_for_response(self, response_id: str) -> list[ExecutionRun]: ...
     def append_feedback(self, event: FeedbackEvent) -> None: ...
+
+    def save_model_call_trace(self, trace: ModelCallTrace) -> None: ...
+    def model_call_traces_for_response(self, response_id: str) -> list[ModelCallTrace]: ...
+    def model_call_traces_for_model(
+            self, model_id: str, version: str, purpose: str
+    ) -> list[ModelCallTrace]: ...
+
+    def save_tool_call_trace(self, trace: ToolCallTrace) -> None: ...
+    def tool_call_traces_for_run(self, run_id: str) -> list[ToolCallTrace]: ...
+
 
     def response_records_for_plan(
         self,
@@ -91,6 +96,12 @@ class InMemoryRepository:
 
         self._operations: dict[str, Operation] = {}
 
+        self._tool_call_traces: dict[str, ToolCallTrace] = {}
+        self._trace_ids_by_run: dict[str, list[str]] = defaultdict(list)
+
+        self._model_call_traces: dict[str, ModelCallTrace] = {}
+        self._model_trace_ids_by_response: dict[str, list[str]] = defaultdict(list)
+        
     def save_response_record(self, record: ResponseRecord) -> None:
         with self._lock:
             self._response_records[record.response_id] = deepcopy(record)
@@ -240,6 +251,46 @@ class InMemoryRepository:
         with self._lock:
             operation = self._operations.get(operation_id)
             return deepcopy(operation) if operation is not None else None
+
+    def save_tool_call_trace(self, trace: ToolCallTrace) -> None:
+        if not trace.id or not trace.run_id:
+            raise ValueError("Tool-call traces require id and run_id.")
+        with self._lock:
+            is_new = trace.id not in self._tool_call_traces
+            self._tool_call_traces[trace.id] = deepcopy(trace)
+            if is_new:
+                self._trace_ids_by_run[trace.run_id].append(trace.id)
+
+    def tool_call_traces_for_run(self, run_id: str) -> list[ToolCallTrace]:
+        with self._lock:
+            return deepcopy([
+                self._tool_call_traces[trace_id]
+                for trace_id in self._trace_ids_by_run.get(run_id, ())
+            ])
+
+    def save_model_call_trace(self, trace: ModelCallTrace) -> None:
+        with self._lock:
+            is_new = trace.id not in self._model_call_traces
+            self._model_call_traces[trace.id] = deepcopy(trace)
+            if is_new:
+                self._model_trace_ids_by_response[trace.response_id].append(trace.id)
+
+    def model_call_traces_for_response(self, response_id: str) -> list[ModelCallTrace]:
+        with self._lock:
+            return deepcopy([
+                self._model_call_traces[trace_id]
+                for trace_id in self._model_trace_ids_by_response.get(response_id, ())
+            ])
+
+    def model_call_traces_for_model(
+            self, model_id: str, version: str, purpose: str,
+    ) -> list[ModelCallTrace]:
+        with self._lock:
+            return deepcopy([
+                trace for trace in self._model_call_traces.values()
+                if (trace.model_id, trace.model_version, trace.purpose)
+                == (model_id, version, purpose)
+            ])
 
 
 _MISSING = object()

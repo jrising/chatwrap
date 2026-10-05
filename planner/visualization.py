@@ -31,8 +31,8 @@ def plan_text_graph(
         lines.extend([
             f"└─ execution: {record.status}",
             f"   ├─ response: {record.response_id}",
-            f"   ├─ latency: {record.latency_s!r}s",
-            f"   └─ estimated cost: ${record.estimated_cost_usd!r}",
+            f"   ├─ latency: {record.metrics.latency_s!r}s",
+            f"   └─ estimated cost: ${record.metrics.estimated_cost_usd!r}",
         ])
     else:
         lines.append("└─ execution: not yet started")
@@ -59,8 +59,8 @@ def plan_dict(plan: PlanSpec, record: ResponseRecord | None = None) -> Mapping[s
             "response_id": record.response_id,
             "status": record.status,
             "visible_output_started": record.visible_output_started,
-            "latency_s": record.latency_s,
-            "estimated_cost_usd": record.estimated_cost_usd,
-            "observed_cost_usd": record.observed_cost_usd,
+            "latency_s": record.metrics.latency_s,
+            "estimated_cost_usd": record.metrics.estimated_cost_usd,
+            "observed_cost_usd": record.metrics.observed_cost_usd,
         },
     }

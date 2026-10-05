@@ -68,6 +68,12 @@ filesystem, network APIs, process globals, or unbounded loops.
 
 Registered JavaScript tools:
 {manifest}
+
+Before answering, assess whether the request depends on facts you do not
+reliably know, current information, or multiple entities requiring coverage.
+If so, append a plan that gathers evidence using registered tools. For
+multi-entity requests, use parallelMap for independent lookups. If research
+would not materially improve the answer, omit the plan block.
 """
 
 def javascript_control_description() -> str:

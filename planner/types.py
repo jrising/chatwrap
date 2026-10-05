@@ -126,6 +126,7 @@ class PlanSpec:
     plan_id: str
     version: str
     model_id: str | None
+    model_version: str | None = None
     tool_bindings: tuple[ToolBinding, ...] = ()
     template_id: str = "direct"
     quality_prior: float | None = None
@@ -152,9 +153,19 @@ class StreamResponse:
 
 
 @dataclass
-class ResponseRecord:
-    """Durable attribution and measurement record for one visible response."""
+class ResponseMetrics:
+    prompt_tokens: int | None = None
+    completion_tokens: int | None = None
+    estimated_cost_usd: float | None = None
+    observed_cost_usd: float | None = None
+    latency_s: float | None = None
+    model_call_count: int = 0
+    tool_call_count: int = 0
+    tool_failure_count: int = 0
 
+
+@dataclass
+class ResponseRecord:
     response_id: str
     conversation_id: str
     turn_id: str | None
@@ -164,16 +175,20 @@ class ResponseRecord:
     started_at: float
     completed_at: float | None = None
     status: ResponseStatus = "streaming"
-    prompt_tokens: int | None = None
-    completion_tokens: int | None = None
-    estimated_cost_usd: float | None = None
-    observed_cost_usd: float | None = None
-    latency_s: float | None = None
     visible_output_started: bool = False
+    visible_text: str = ""
     error: str | None = None
+
+    metrics: ResponseMetrics = field(default_factory=ResponseMetrics)
+
     satisfaction_outcome: Literal["up", "down"] | None = None
     decision_features: tuple[str, ...] = ()
+    execution_run_ids: list[str] = field(default_factory=list)
+    artifact_ids: list[str] = field(default_factory=list)
 
+    model_id: str | None
+    model_version: str | None = None
+    model_resolution: Mapping[str, Any] = field(default_factory=dict)
 
 ExecutionRunStatus: TypeAlias = Literal[
     "pending",
@@ -213,6 +228,10 @@ class ExecutionRun:
     # E.g. logical call location, model ID, worker version, aggregate usage.
     metadata: Mapping[str, Any] = field(default_factory=dict)
     
+    depth: int = 0
+    logical_call_location: str | None = None
+    plan_source: str | None = None
+    plan_api_version: str | None = None
     
 @dataclass(frozen=True)
 class Provenance:
@@ -256,6 +275,7 @@ class Artifact:
     """
 
     id: str
+    conversation_id: str
     kind: str
     content: Any
     provenance: Provenance
@@ -291,7 +311,13 @@ class ToolResult:
     metadata: Mapping[str, Any] = field(default_factory=dict)
     raw_output: Any | None = None
 
-
+@dataclass(frozen=True)
+class ToolServices:
+    registry: Any
+    repository: Any
+    model_router: Any
+    javascript_runtime: Any
+    
 @dataclass(frozen=True)
 class ToolInvocation:
     """Normalized tool-call contract used by all tool adapters."""
@@ -302,7 +328,8 @@ class ToolInvocation:
     config: Mapping[str, Any] = field(default_factory=dict)
     context: PlannerContext | None = None
     provenance_requirements: Mapping[str, Any] = field(default_factory=dict)
-
+    services: ToolServices | None = None
+    
 
 ToolCallable: TypeAlias = Callable[[ToolInvocation], ToolResult]
 
@@ -350,3 +377,38 @@ class JavaScriptPlan:
     max_wall_time_s: int = 120
     max_loop_iterations: int = 30
     max_output_bytes: int = 1_000_000
+
+@dataclass
+class ToolCallTrace:
+    id: str
+    run_id: str
+    call_id: str
+    js_tool_name: str
+    tool_name: str | None
+    tool_version: str | None
+    arguments: Mapping[str, Any]
+    started_at: float
+    status: Literal["running", "completed", "failed"]
+    completed_at: float | None = None
+    result_summary: Mapping[str, Any] = field(default_factory=dict)
+    error: str | None = None
+
+@dataclass
+class ModelCallTrace:
+    id: str
+    response_id: str
+    model_id: str
+    model_version: str
+    purpose: str
+    started_at: float
+    status: Literal["running", "completed", "failed"]
+    completed_at: float | None = None
+    prompt_tokens: int | None = None
+    completion_tokens: int | None = None
+    estimated_cost_usd: float | None = None
+    observed_cost_usd: float | None = None
+    latency_s: float | None = None
+    error: str | None = None
+    satisfaction_outcome: Literal["up", "down"] | None = None
+    metadata: Mapping[str, Any] = field(default_factory=dict)
+

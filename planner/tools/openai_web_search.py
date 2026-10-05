@@ -358,6 +358,7 @@ def build_openai_web_search_tool(
         artifacts: list[Artifact] = [
             Artifact(
                 id=f"web-search-response-{uuid4()}",
+                conversation_id=invocation.conversation_id,
                 kind="web_search_response",
                 content={
                     "query": query,
@@ -389,6 +390,7 @@ def build_openai_web_search_tool(
             artifacts.append(
                 Artifact(
                     id=f"web-source-{uuid4()}",
+                    conversation_id=invocation.conversation_id,
                     kind="web_source",
                     content={
                         "url": url,

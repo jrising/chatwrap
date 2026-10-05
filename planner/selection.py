@@ -115,7 +115,7 @@ class PlanSelector:
 
         observed_latencies = [
             latency for r in plan_records
-            if (latency := getattr(r, "latency_s", None)) is not None
+            if (latency := getattr(r.metrics, "latency_s", None)) is not None
             and latency >= 0
         ]
         latency = (
@@ -187,13 +187,11 @@ def _estimate_cost(plan: PlanSpec, context: PlannerContext) -> float:
 
 
 def _record_cost(record: ResponseRecord) -> float | None:
-    """Accept the current and likely future ResponseRecord cost field names."""
-    for field in ("observed_cost_usd", "estimated_cost_usd",
-                  "cost_usd", "cost", "actual_cost_usd"):
-        value = getattr(record, field, None)
-        if value is not None:
-            return float(value)
-    return None
+    return (
+        record.metrics.observed_cost_usd
+        if record.metrics.observed_cost_usd is not None
+        else record.metrics.estimated_cost_usd
+    )
 
 
 def _bounded(value: Any, *, default: float) -> float:

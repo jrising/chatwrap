@@ -8,8 +8,7 @@ import memory.default
 import memory.integration_short_term
 import utils
 
-from tools.base import Artifact, ToolInvocation, ToolResult
-from tools.registry import Tool, ToolConfig
+from .base import Artifact, ToolInvocation, ToolResult, Tool, ToolConfig
 
 
 def _build_memory_context(
@@ -133,34 +132,3 @@ tool_info = Tool(
     quality_prior=0.90,
     cost_estimate=0.01,
 )
-For the old direct-call system, retain a deliberately separate compatibility entry:
-
-def retrieve_memory_context_legacy(
-    messages: list[dict[str, Any]],
-    context: Any,
-    config: Mapping[str, Any],
-) -> str:
-    return _build_memory_context(
-        messages,
-        context,
-        str(config.get("strategy", "short_term_only")),
-    )
-
-
-calculator_info = {
-    "name": "retrieve_memory_context",
-    "description": "Retrieve short- and long-term conversational memory.",
-    "fn": retrieve_memory_context_legacy,
-    "config": {
-        "defaults": {"strategy": "short_term_only"},
-        "options": {
-            "strategy": [
-                "short_term_only",
-                "history_list",
-                "gemini_helper",
-            ],
-        },
-    },
-    "quality_prior": 0.90,
-    "cost_estimate": 0.01,
-}

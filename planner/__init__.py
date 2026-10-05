@@ -21,11 +21,9 @@ The ordinary application API is intentionally synchronous:
     updates = planner.poll()
     active = planner.ongoing()
     status = planner.async_status()
-
-Internally, plans may eventually execute asynchronous workflow DAGs, but
-callers must not need `await`, `async with`, or provider-specific APIs.
 """
-from .planner2 import Planner
+from .planner import Planner
+from .default_environment import PlannerEnvironment
 from .types import (
     AsyncUpdate,
     ExecutionRun,

@@ -27,6 +27,5 @@ source-grounded factual tasks. Prefer objective tests when possible.
 
 Caller:
 - feedback.py forwards user feedback.
-- workflow may schedule verification evaluators.
 - selection.py consumes summarized evidence, never raw evaluator internals.
 """

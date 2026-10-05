@@ -28,7 +28,7 @@ Planner.register_model(
     quality_prior=0.85,
 )
 
-register_default_response_plans(Planner, model_id="gpt-5.4-mini")
+register_default_response_plans(Planner)
 
 planner = Planner(conversation_id="example")
 

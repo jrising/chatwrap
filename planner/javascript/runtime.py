@@ -1,7 +1,7 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
-from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass, field
+from concurrent.futures import Future, ThreadPoolExecutor
 from threading import Lock, Thread
 from queue import Queue, Empty
 import time
@@ -11,11 +11,11 @@ import shutil
 import subprocess
 from pathlib import Path
 import re
-from typing import Any, Iterator
+from typing import Any, Iterator, Callable, Sequence
 
 from ..persistence import PlannerRepository
 from ..registry import Registry
-from ..types import JavaScriptPlan, ExecutionRun, PlannerContext, ToolInvocation, ToolResult
+from ..types import JavaScriptPlan, ExecutionRun, PlannerContext, ToolInvocation, ToolResult, ToolCallTrace
 from .validate import validate
 from .api import javascript_tools
 
@@ -29,17 +29,15 @@ def extract_plan(text: str) -> tuple[str, JavaScriptPlan | None]:
     if len(matches) > 1:
         raise ValueError("Response contains multiple plan blocks.")
     if not matches:
-        # Preserve ordinary visible model output exactly.
         return text, None
 
     match = matches[0]
+    if text[match.end():].strip():
+        raise ValueError("Plan block must be a terminal footer.")
+
     source = match.group(1).strip()
     validate(source)
-
-    # Exactly one plan is removed; all remaining text is visible output.
-    visible_text = text[:match.start()] + text[match.end():]
-    return visible_text.rstrip(), JavaScriptPlan(source)
-
+    return text[:match.start()].rstrip(), JavaScriptPlan(source=source)
 
 class PlanStreamSplitter:
     """
@@ -176,85 +174,232 @@ class PlanStreamSplitter:
             output.append(text)
 
 class JavaScriptRuntime:
-    def __init__(self, registry=None, *, tool_executor=None, deno_path: str = "deno"):
+    def __init__(
+            self,
+            registry: Registry,
+            repository: PlannerRepository,
+            *,
+            tool_executor: RegistryToolExecutor | None = None,
+            deno_path: str = "deno",
+            max_host_concurrency: int = 6,
+            worker_command: Sequence[str] | None = None,
+    ) -> None:
         self.registry = registry
-        self.tool_executor = tool_executor
+        self.repository = repository
+        self.tool_executor = tool_executor or RegistryToolExecutor(
+            registry,
+            artifact_sink=repository.save_artifact,
+        )
         self.deno_path = deno_path
-        
-    def execute(
-        self,
-        plan: JavaScriptPlan,
-        input: dict[str, Any],
-        context: Any = None,
-    ) -> Any:
-        validate(plan.source)
+        self.max_host_concurrency = max_host_concurrency
+        self.worker_command = tuple(worker_command) if worker_command else None
+
+    def _worker_command(self, worker: Path) -> list[str]:
+        if self.worker_command is not None:
+            return list(self.worker_command)
 
         if shutil.which(self.deno_path) is None:
             raise RuntimeError(
-                f"Deno executable {self.deno_path!r} was not found. "
-                "Install Deno before executing JavaScript plans."
+                f"Deno executable {self.deno_path!r} was not found."
             )
+
+        return [
+            self.deno_path,
+            "run",
+            "--quiet",
+            "--no-prompt",
+            str(worker),
+        ]
+
+    def execute(
+            self,
+            plan: JavaScriptPlan,
+            input: dict[str, Any],
+            *,
+            execution: JavaScriptExecutionContext,
+    ) -> Any:
+        validate(plan.source)
+
+        run = self.repository.get_execution_run(execution.run_id)
+        if run is None:
+            raise KeyError(f"Unknown execution run: {execution.run_id!r}")
+
+        budget = ExecutionBudget(
+            deadline_monotonic=time.monotonic() + plan.max_wall_time_s,
+            remaining_operations=plan.max_operations,
+        )
+        
+        run.status = "running"
+        self.repository.save_execution_run(run)
 
         worker = Path(__file__).with_name("worker.js")
-        request = {
-            "source": plan.source,
-            "input": input,
-            "max_output_bytes": plan.max_output_bytes,
+
+        start_message = {
+            "jsonrpc": "2.0",
+            "id": "start",
+            "method": "execution.start",
+            "params": {
+                "source": plan.source,
+                "input": input,
+                "tools": [tool["name"] for tool in javascript_tools(self.registry)],
+                "max_output_bytes": plan.max_output_bytes,
+            },
         }
 
-        process = subprocess.Popen(
-            [
-                self.deno_path, "run",
-                "--quiet",
-                "--no-prompt",
-                str(worker),
-            ],
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-            start_new_session=True,
-        )
-
+        process = None
         try:
-            stdout, stderr = process.communicate(
-                json.dumps(request),
-                timeout=plan.max_wall_time_s,
+            process = subprocess.Popen(
+                self._worker_command(worker),
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                bufsize=1,
+                start_new_session=True,
             )
+            assert process.stdin and process.stdout and process.stderr
 
-            if process.returncode != 0:
-                diagnostic = (stderr or "").strip()[:4_000]
-                raise JavaScriptExecutionError(
-                    f"Deno worker exited with status {process.returncode}: {diagnostic}"
+            def write(message: dict[str, Any]) -> None:
+                process.stdin.write(json.dumps(message, ensure_ascii=False) + "\n")
+                process.stdin.flush()
+
+            lines: Queue[str | None] = Queue()
+
+            def read_stdout() -> None:
+                try:
+                    for line in process.stdout:
+                        lines.put(line)
+                finally:
+                    lines.put(None)
+
+            Thread(target=read_stdout, daemon=True).start()
+            write(start_message)
+
+            deadline = budget.deadline_monotonic
+            pending: dict[Future[dict[str, Any]], str] = {}
+
+            def submit_tool_call(params: dict[str, Any], call_id: str) -> None:
+                name = params.get("name")
+                arguments = params.get("arguments")
+                if not isinstance(name, str) or not isinstance(arguments, dict):
+                    raise JavaScriptExecutionError("Invalid tool.call parameters.")
+
+                future = pool.submit(
+                    self.tool_executor.execute,
+                    js_name=name,
+                    arguments=arguments,
+                    execution=execution,
+                    call_id=call_id,
+                    budget=budget,
+                    repository=self.repository,
                 )
+                pending[future] = call_id
 
-        except subprocess.TimeoutExpired as exc:
-            process.kill()
-            process.wait()
-            raise JavaScriptExecutionError(
-                f"JavaScript plan exceeded {plan.max_wall_time_s}s wall-time budget."
-            ) from exc
+            with ThreadPoolExecutor(
+                max_workers=self.max_host_concurrency
+            ) as pool:
+                while True:
+                    # Return completed host calls to the worker.
+                    for future, call_id in list(pending.items()):
+                        if not future.done():
+                            continue
 
-        if process.returncode != 0:
-            raise JavaScriptExecutionError(
-                f"Deno worker exited with status {process.returncode}."
-            )
+                        del pending[future]
+                        try:
+                            result = future.result()
+                            write({
+                                "jsonrpc": "2.0",
+                                "id": call_id,
+                                "result": result,
+                            })
+                        except Exception as exc:
+                            write({
+                                "jsonrpc": "2.0",
+                                "id": call_id,
+                                "error": {
+                                    "code": "tool_failed",
+                                    "message": f"{type(exc).__name__}: {exc}",
+                                },
+                            })
 
-        try:
-            response = json.loads(stdout)
-        except json.JSONDecodeError as exc:
-            raise JavaScriptExecutionError(
-                "Deno worker returned invalid JSON protocol output."
-            ) from exc
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        raise JavaScriptExecutionError(
+                            f"JavaScript plan exceeded {plan.max_wall_time_s}s wall-time budget."
+                        )
 
-        if not response.get("ok"):
-            error = response.get("error", {})
-            raise JavaScriptExecutionError(
-                f"{error.get('type', 'JavaScriptError')}: "
-                f"{error.get('message', 'unknown error')}"
-            )
+                    try:
+                        line = lines.get(timeout=min(0.05, remaining))
+                    except Empty:
+                        continue
 
-        return response["result"]
+                    if line is None:
+                        if process.poll() is None:
+                            continue
+                        stderr = process.stderr.read().strip()[:4_000]
+                        raise JavaScriptExecutionError(
+                            f"JavaScript worker exited unexpectedly: {stderr}"
+                        )
+
+                    try:
+                        message = json.loads(line)
+                    except json.JSONDecodeError as exc:
+                        raise JavaScriptExecutionError(
+                            "JavaScript worker emitted invalid JSON-RPC."
+                        ) from exc
+
+                    if message.get("jsonrpc") != "2.0":
+                        raise JavaScriptExecutionError("Invalid JSON-RPC version.")
+
+                    if message.get("method") == "tool.call":
+                        call_id = message.get("id")
+                        if not isinstance(call_id, str) or not call_id:
+                            raise JavaScriptExecutionError(
+                                "tool.call requires a non-empty request id."
+                            )
+                        params = message.get("params")
+                        if not isinstance(params, dict):
+                            raise JavaScriptExecutionError(
+                                "tool.call requires object params."
+                            )
+                        submit_tool_call(params, call_id)
+                        continue
+
+                    if message.get("method") == "execution.completed":
+                        if pending:
+                            raise JavaScriptExecutionError(
+                                "Worker completed with unresolved host calls."
+                            )
+                        result = message.get("params", {}).get("result")
+                        run.status = "completed"
+                        run.completed_at = time.time()
+                        run.result = result
+                        self.repository.save_execution_run(run)
+                        return result
+
+                    if message.get("method") == "execution.failed":
+                        params = message.get("params", {})
+                        raise JavaScriptExecutionError(
+                            f"{params.get('type', 'JavaScriptError')}: "
+                            f"{params.get('message', 'unknown error')}"
+                        )
+
+                    raise JavaScriptExecutionError(
+                        f"Unexpected worker message: {message.get('method')!r}"
+                    )
+
+        except Exception as exc:
+            run.status = "failed"
+            run.completed_at = time.time()
+            run.error = f"{type(exc).__name__}: {exc}"
+            self.repository.save_execution_run(run)
+            raise
+
+        finally:
+            if process is not None:
+                if process.poll() is None:
+                    process.kill()
+                process.wait()
 
 @dataclass(frozen=True)
 class JavaScriptExecutionContext:
@@ -281,6 +426,8 @@ class RegistryToolExecutor:
         arguments: dict[str, Any],
         execution: JavaScriptExecutionContext,
         call_id: str,
+        budget: ExecutionBudget,
+        repository: PlannerRepository,
     ) -> dict[str, Any]:
         exposed = {
             item["name"]: item
@@ -294,7 +441,23 @@ class RegistryToolExecutor:
             manifest["tool_name"],
             manifest["tool_version"],
         )
-        result = tool.fn(ToolInvocation(
+
+        budget.consume_tool_call(tool.spec.cost_estimate)
+
+        trace = ToolCallTrace(
+            id=str(uuid.uuid4()),
+            run_id=execution.run_id,
+            call_id=call_id,
+            js_tool_name=js_name,
+            tool_name=tool.spec.name,
+            tool_version=tool.spec.version,
+            arguments=dict(arguments),
+            started_at=time.time(),
+            status="running",
+        )
+        repository.save_tool_call_trace(trace)
+
+        invocation = ToolInvocation(
             operation_id=f"{execution.run_id}:tool:{call_id}",
             conversation_id=execution.conversation_id,
             arguments=dict(arguments),
@@ -305,27 +468,71 @@ class RegistryToolExecutor:
                 "response_id": execution.response_id,
                 "javascript_tool_name": js_name,
             },
-        ))
-        if not isinstance(result, ToolResult):
-            raise TypeError(f"{js_name!r} must return ToolResult.")
+        )
+        
+        try:
+            result = tool.fn(invocation)
+            if not isinstance(result, ToolResult):
+                raise TypeError(f"{js_name!r} must return ToolResult.")
+
+            response = {
+                "artifacts": [
+                    {"id": artifact.id, "kind": artifact.kind}
+                    for artifact in result.artifacts
+                ],
+                "source_excerpts": [
+                    {
+                        "id": excerpt.id,
+                        "text": excerpt.text,
+                        "title": excerpt.title,
+                        "locator": excerpt.locator,
+                    }
+                    for excerpt in result.source_excerpts
+                ],
+                "metadata": dict(result.metadata),
+            }
+
+            trace.status = "completed"
+            trace.completed_at = time.time()
+            trace.result_summary = {
+                "artifact_ids": [a.id for a in result.artifacts],
+                "source_excerpt_count": len(result.source_excerpts),
+                "metadata": dict(result.metadata),
+            }
+            repository.save_tool_call_trace(trace)
+        except Exception as exc:
+            trace.status = "failed"
+            trace.completed_at = time.time()
+            trace.error = f"{type(exc).__name__}: {exc}"
+            repository.save_tool_call_trace(trace)
+            raise
 
         if self.artifact_sink:
             for artifact in result.artifacts:
                 self.artifact_sink(artifact)
 
-        return {
-            "artifacts": [
-                {"id": artifact.id, "kind": artifact.kind}
-                for artifact in result.artifacts
-            ],
-            "source_excerpts": [
-                {
-                    "id": excerpt.id,
-                    "text": excerpt.text,
-                    "title": excerpt.title,
-                    "locator": excerpt.locator,
-                }
-                for excerpt in result.source_excerpts
-            ],
-            "metadata": dict(result.metadata),
-        }
+        return response
+
+@dataclass
+class ExecutionBudget:
+    deadline_monotonic: float
+    remaining_operations: int
+    remaining_tool_cost_usd: float | None = None
+    _lock: Lock = field(default_factory=Lock, repr=False)
+
+    def consume_tool_call(self, estimated_cost_usd: float | None) -> None:
+        with self._lock:
+            if time.monotonic() >= self.deadline_monotonic:
+                raise JavaScriptExecutionError("Execution wall-time budget exhausted.")
+            if self.remaining_operations <= 0:
+                raise JavaScriptExecutionError("Execution operation budget exhausted.")
+            if (
+                estimated_cost_usd is not None
+                and self.remaining_tool_cost_usd is not None
+                and estimated_cost_usd > self.remaining_tool_cost_usd
+            ):
+                raise JavaScriptExecutionError("Execution tool-cost budget exhausted.")
+
+            self.remaining_operations -= 1
+            if estimated_cost_usd is not None and self.remaining_tool_cost_usd is not None:
+                self.remaining_tool_cost_usd -= estimated_cost_usd

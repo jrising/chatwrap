@@ -33,6 +33,20 @@ TRAINING_END: dict[str, str] = {
     "gpt-3.5-turbo": "2021-09",
 }
 
+_lock = threading.Lock()
+_initialized = False
+
+def initialize_openai_resources(client) -> None:
+    global _initialized
+    with _lock:
+        if _initialized:
+            return
+
+        # Property access performs SDK-local imports; no API requests occur.
+        _ = client.chat
+        _ = client.responses
+
+        _initialized = True
 
 @dataclass
 class OpenAIAdapter:
@@ -56,8 +70,10 @@ class OpenAIAdapter:
     def from_env(cls, provider_model_name: str, **kwargs: Any) -> "OpenAIAdapter":
         """Construct an adapter using OPENAI_API_KEY."""
         load_dotenv()
+        client = OpenAI(api_key=os.getenv("OPENAI_API_KEY"))
+        initialize_openai_resources(client)
         return cls(
-            client=OpenAI(api_key=os.getenv("OPENAI_API_KEY")),
+            client=client,
             provider_model_name=provider_model_name,
             **kwargs,
         )

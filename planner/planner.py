@@ -18,9 +18,11 @@ from .registry import ModelAdapter, Registry
 from .responders import (
     BaseResponder,
     LLMResponder,
-    ParallelWebResponder,
     ResponderExecutionError,
     ToolUseResponder,
+    JavaScriptPlanningResponder,
+    WebRagJavaScriptResponder,
+    ParallelDirectWebJavaScriptResponder
 )
 from .selection import PlanSelector
 from .decision import ThreeWaySelector, query_features
@@ -37,8 +39,12 @@ from .types import (
     ToolSpec,
 )
 from .visualization import plan_dict, plan_text_graph
-
-
+from .javascript.runtime import JavaScriptRuntime
+from .javascript.api import javascript_prompt
+from .model_router import ModelRouter, ResolvedModel
+from .metrics import MetricsTracker
+from .context import ContextAssembler
+    
 class Planner:
     """Synchronous facade over registered execution plans."""
 
@@ -46,13 +52,14 @@ class Planner:
 
     @classmethod
     def register_model(
-        cls,
-        adapter: ModelAdapter,
-        *,
-        model_id: str,
-        cost_per_million_tokens: float | None = None,
-        quality_prior: float | None = None,
-        version: str = "1",
+            cls,
+            adapter: ModelAdapter,
+            *,
+            model_id: str,
+            cost_per_million_tokens: float | None = None,
+            quality_prior: float | None = None,
+            version: str = "1",
+            metadata: Mapping[str, Any] | None = None
     ) -> ModelSpec:
         return cls._shared_registry.register_model(
             adapter,
@@ -60,19 +67,21 @@ class Planner:
             cost_per_million_tokens=cost_per_million_tokens,
             quality_prior=quality_prior,
             version=version,
+            metadata=metadata
         )
 
     @classmethod
     def register_tool(
-        cls,
-        *,
-        name: str,
-        description: str,
-        fn: Callable[..., Any],
-        config: ToolConfig | Mapping[str, Any] | None = None,
-        quality_prior: float | None = None,
-        cost_estimate: float | None = None,
-        version: str = "1",
+            cls,
+            *,
+            name: str,
+            description: str,
+            fn: Callable[..., Any],
+            config: ToolConfig | Mapping[str, Any] | None = None,
+            quality_prior: float | None = None,
+            cost_estimate: float | None = None,
+            version: str = "1",
+            metadata: Mapping[str, Any] | None = None,
     ) -> ToolSpec:
         return cls._shared_registry.register_tool(
             name=name,
@@ -82,6 +91,7 @@ class Planner:
             quality_prior=quality_prior,
             cost_estimate=cost_estimate,
             version=version,
+            metadata=metadata,
         )
 
     @classmethod
@@ -96,6 +106,7 @@ class Planner:
         repository: PlannerRepository | None = None,
         registry: Registry | None = None,
         selector: PlanSelector | None = None,
+        model_router: ModelRouter | None = None
     ) -> None:
         if not conversation_id:
             raise ValueError("conversation_id must be non-empty.")
@@ -103,9 +114,32 @@ class Planner:
         self.conversation_id = conversation_id
         self.repository = repository or InMemoryRepository()
         self.registry = registry or self._shared_registry
+        self.model_router = model_router or ModelRouter(self.registry, self.repository)
+        self.context_assembler = ContextAssembler(self.registry, self.repository)
         self.selector = selector or ThreeWaySelector()
         self._current_plan: PlanSpec | None = None
         self._current_response_id: str | None = None
+        self.javascript_runtime = JavaScriptRuntime(self.registry, self.repository)
+
+    def request_adapter(self, messages, max_tokens=None, **kwargs) -> ResolvedModel:
+        return self.model_router.resolve(
+            messages=messages,
+            max_tokens=max_tokens,
+            **kwargs,
+        )
+    
+    def _materialize_plan(
+            self,
+            plan: PlanSpec,
+            context: PlannerContext,
+            max_tokens: int | None,
+    ) -> tuple[PlanSpec, ResolvedModel]:
+        resolved = self._resolve_model_for_plan(plan, context, max_tokens)
+        return replace(
+            plan,
+            model_id=resolved.model_id,
+            model_version=resolved.version,
+        ), resolved
 
     def chat_response(
         self,
@@ -114,10 +148,25 @@ class Planner:
         context: PlannerContext | None = None,
     ) -> Response:
         request_context = self._request_context(messages, context, max_tokens)
-        plan = self._select_plan(request_context)
+        selected_plan = self._select_plan(request_context)
+        plan, resolved = self._materialize_plan(selected_plan, request_context, max_tokens)
         responder = self._responder_for(plan)
 
         record = responder.prepare(plan, request_context, max_tokens)
+        record.artifact_ids.extend(
+            request_context.metadata.get("context_artifact_ids", ())
+        )
+
+        context_tool_calls = int(
+            request_context.metadata.get("context_tool_calls", 0)
+        )
+        metrics = MetricsTracker(record)
+        for _ in range(context_tool_calls):
+            metrics.add_tool_call()
+
+        record.model_id = resolved.model_id
+        record.model_version = resolved.version
+        record.model_resolution = dict(resolved.decision)
         self.repository.save_response_record(record)
 
         self._current_plan = plan
@@ -149,11 +198,26 @@ class Planner:
         context: PlannerContext | None = None,
     ) -> StreamResponse:
         request_context = self._request_context(messages, context, max_tokens)
-        plan = self._select_plan(request_context)
+        selected_plan = self._select_plan(request_context)
+        plan, resolved = self._materialize_plan(selected_plan, request_context, max_tokens)
         responder = self._responder_for(plan)
 
         # Must occur before the stream provider is invoked or any chunk is shown.
         record = responder.prepare(plan, request_context, max_tokens)
+        record.artifact_ids.extend(
+            request_context.metadata.get("context_artifact_ids", ())
+        )
+
+        context_tool_calls = int(
+            request_context.metadata.get("context_tool_calls", 0)
+        )
+        metrics = MetricsTracker(record)
+        for _ in range(context_tool_calls):
+            metrics.add_tool_call()
+
+        record.model_id = resolved.model_id
+        record.model_version = resolved.version
+        record.model_resolution = dict(resolved.decision)
         self.repository.save_response_record(record)
 
         self._current_plan = plan
@@ -189,10 +253,7 @@ class Planner:
                 raise
             finally:
                 if record.status == "streaming":
-                    # Consumer closed the iterator before provider completion.
-                    record.status = "cancelled"
-                    record.completed_at = time.time()
-                    record.latency_s = record.completed_at - record.started_at
+                    MetricsTracker(record).cancel()
                 self.repository.save_response_record(record)
 
         return StreamResponse(
@@ -240,6 +301,17 @@ class Planner:
 
         self.selector.update_weights(event)
 
+        traces = self.repository.model_call_traces_for_response(response_id)
+        outer = [
+            trace for trace in traces
+            if trace.purpose in {"outer_response", "javascript_synthesis"}
+            and trace.status == "completed"
+        ]
+        if outer and kind in {"vote_up", "vote_down"}:
+            trace = max(outer, key=lambda item: item.completed_at or item.started_at)
+            trace.satisfaction_outcome = "up" if kind == "vote_up" else "down"
+            self.repository.save_model_call_trace(trace)
+
     def poll(self) -> list[AsyncUpdate]:
         return []
 
@@ -255,11 +327,17 @@ class Planner:
             raise KeyError(f"Unknown response ID: {response_id!r}")
 
         plan = self.registry.get_plan(record.plan_id, record.plan_version)
+        runs = self.repository.execution_runs_for_response(response_id)
+
         return {
             "response_id": record.response_id,
             "plan_id": plan.plan_id,
             "plan_version": plan.version,
-            "model": plan.model_id,
+            "model": {
+                "id": record.model_id,
+                "version": record.model_version,
+                "resolution": dict(record.model_resolution),
+            },
             "tools": [
                 {
                     "name": binding.tool_name,
@@ -268,12 +346,24 @@ class Planner:
                 }
                 for binding in plan.tool_bindings
             ],
+            "execution_runs": [
+                {
+                    "id": run.id,
+                    "parent_run_id": run.parent_run_id,
+                    "status": run.status,
+                    "source": run.source,
+                    "plan_source": run.plan_source,
+                    "result": run.result,
+                    "error": run.error,
+                }
+                for run in runs
+            ],
             "decision_features": list(record.decision_features),
             "execution_mode": plan.metadata.get("execution_mode", "direct"),
             "research_plan": getattr(record, "research_plan", None),
-            "estimated_cost_usd": record.estimated_cost_usd,
-            "observed_cost_usd": record.observed_cost_usd,
-            "latency_s": record.latency_s,
+            "estimated_cost_usd": record.metrics.estimated_cost_usd,
+            "observed_cost_usd": record.metrics.observed_cost_usd,
+            "latency_s": record.metrics.latency_s,
             "status": record.status,
             "error": record.error,
         }
@@ -285,50 +375,35 @@ class Planner:
         max_tokens: int | None,
     ) -> PlannerContext:
         canonical_messages = [dict(message) for message in messages]
-
-        if context is None:
-            return PlannerContext(
-                user_id_for_memory="",
-                current_timestamp=time.time(),
-                conversation_id=self.conversation_id,
-                estimated_prompt_tokens=self._estimate_tokens(canonical_messages),
-                preferred_completion_tokens=max_tokens,
-                metadata={
-                    "conversation_id": self.conversation_id,
-                    "messages": canonical_messages,
-                    "decision_features": query_features(canonical_messages),
-                },
-            )
-
-        metadata = dict(context.metadata)
-        metadata["conversation_id"] = self.conversation_id
-        metadata["messages"] = canonical_messages
-        metadata["decision_features"] = query_features(canonical_messages)
-
-        return replace(
-            context,
+        return self.context_assembler.assemble(
+            canonical_messages,
             conversation_id=self.conversation_id,
-            estimated_prompt_tokens=(
-                context.estimated_prompt_tokens
-                or self._estimate_tokens(canonical_messages)
-            ),
-            preferred_completion_tokens=(
-                context.preferred_completion_tokens or max_tokens
-            ),
-            metadata=metadata,
+            context=context,
+            max_tokens=max_tokens,
+            decision_features=query_features(canonical_messages),
         )
 
     def _select_plan(self, context: PlannerContext) -> PlanSpec:
         prompt_tokens = context.estimated_prompt_tokens or 0
-        candidates = []
+        candidates: list[PlanSpec] = []
+        rejections: dict[str, str] = {}
 
         for plan in self.registry.eligible_plans(context):
-            if not self._plan_allowed(plan, prompt_tokens):
-                continue
-            candidates.append(plan)
+            try:
+                if self._plan_allowed(plan, context):
+                    candidates.append(plan)
+                else:
+                    rejections[f"{plan.plan_id}@{plan.version}"] = "not allowed"
+            except Exception as exc:
+                rejections[f"{plan.plan_id}@{plan.version}"] = (
+                    f"{type(exc).__name__}: {exc}"
+                )
 
         if not candidates:
-            raise RuntimeError("No eligible execution plans are available.")
+            raise RuntimeError(
+                "No eligible execution plans are available. "
+                f"Rejections: {rejections}"
+            )
 
         records: list[ResponseRecord] = []
         for plan in candidates:
@@ -341,25 +416,45 @@ class Planner:
 
         return self.selector.select_plan(context, candidates, records)
 
-    def _plan_allowed(self, plan: PlanSpec, prompt_tokens: int) -> bool:
-        if plan.model_id is None:
-            return False
-
+    def _plan_allowed(self, plan: PlanSpec, context: PlannerContext) -> bool:
         if plan.risk_policy is not None:
             if (
-                plan.risk_policy.min_quality is not None
-                and (plan.quality_prior or 0.0) < plan.risk_policy.min_quality
+                    plan.risk_policy.min_quality is not None
+                    and plan.quality_prior is not None
+                    and plan.quality_prior < plan.risk_policy.min_quality
             ):
                 return False
-
             if plan.risk_policy.require_grounding and not plan.tool_bindings:
                 return False
 
-        try:
-            return bool(self.registry.get_model(plan.model_id).adapter.allowed(prompt_tokens))
-        except Exception:
-            # Provider-health/availability checks must fail closed.
-            return False
+        self._resolve_model_for_plan(
+            plan, context, context.preferred_completion_tokens
+        )
+        return True
+
+    def _resolve_model_for_plan(
+            self,
+            plan: PlanSpec,
+            context: PlannerContext,
+            max_tokens: int | None,
+    ) -> ResolvedModel:
+        request = dict(plan.metadata.get("model_request", {}))
+
+        # Fixed model plans constrain the router; generic plans do not.
+        if plan.model_id is not None:
+            request.setdefault("model_id", plan.model_id)
+        if plan.model_version is not None:
+            request.setdefault("model_version", plan.model_version)
+
+        return self.model_router.resolve(
+            messages=context.metadata["messages"],
+            max_tokens=max_tokens,
+            purpose=(
+                request.pop("purpose", None)
+                or f"plan:{plan.plan_id}@{plan.version}"
+            ),
+            **request,
+        )
 
     def _responder_for(self, plan: PlanSpec) -> BaseResponder:
         if plan.model_id is None:
@@ -367,12 +462,34 @@ class Planner:
                 f"Plan {plan.plan_id!r}@{plan.version!r} has no model_id."
             )
 
-        if plan.metadata.get("execution_mode") == "parallel":
-            return ParallelWebResponder(
+        mode = plan.metadata.get("execution_mode")
+
+        if mode == "web_rag_js":
+            return WebRagJavaScriptResponder(
+                runtime=self.javascript_runtime,
+                repository=self.repository,
+                model_router=self.model_router,
                 message_builder=self._effective_messages,
                 artifact_sink=self.repository.save_artifact,
             )
 
+        if mode == "parallel_direct_web_js":
+            return ParallelDirectWebJavaScriptResponder(
+                runtime=self.javascript_runtime,
+                repository=self.repository,
+                model_router=self.model_router,
+                message_builder=self._effective_messages,
+                artifact_sink=self.repository.save_artifact,
+            )
+
+        if mode == "javascript_planning":
+            return JavaScriptPlanningResponder(
+                runtime=self.javascript_runtime,
+                repository=self.repository,
+                model_router=self.model_router,
+                message_builder=self._effective_messages,
+            )
+        
         if plan.tool_bindings:
             return ToolUseResponder(
                 message_builder=self._effective_messages,
@@ -381,10 +498,10 @@ class Planner:
 
         return LLMResponder(message_builder=self._effective_messages)
 
-    @staticmethod
     def _effective_messages(
-        plan: PlanSpec,
-        context: PlannerContext,
+            self,
+            plan: PlanSpec,
+            context: PlannerContext,
     ) -> list[dict[str, Any]]:
         """
         Transitional context assembly.
@@ -392,7 +509,10 @@ class Planner:
         context.py will eventually add versioned memories, artifacts, source
         excerpts, output contracts, and provenance-aware internal instructions.
         """
-        messages = context.metadata.get("messages", ())
+        messages = context.metadata.get(
+            "effective_messages",
+            context.metadata.get("messages", ()),
+        )
         if not isinstance(messages, Sequence):
             raise TypeError("context.metadata['messages'] must be a sequence.")
         effective = [dict(message) for message in messages]
@@ -410,6 +530,16 @@ source-grounded research would materially improve the answer. If true,
 provide at most three concise search queries. Never mention this footer
 in the visible answer.""",
             })
+        mode = plan.metadata.get("execution_mode")
+        if mode in {
+                "javascript_planning",
+                "web_rag_js",
+                "parallel_direct_web_js",
+        }:
+            effective.insert(0, {
+                "role": "system",
+                "content": javascript_prompt(self.registry),
+            })
             
         return effective
 
@@ -419,10 +549,7 @@ in the visible answer.""",
 
     @staticmethod
     def _mark_failed(record: ResponseRecord, exc: Exception) -> None:
-        record.status = "failed"
-        record.completed_at = time.time()
-        record.latency_s = record.completed_at - record.started_at
-        record.error = f"{type(exc).__name__}: {exc}"
+        MetricsTracker(record).fail(exc)
 
     def current_plan(self) -> Mapping[str, Any] | None:
         if self._current_plan is None:
@@ -441,3 +568,11 @@ in the visible answer.""",
             if self._current_response_id else None
         )
         return plan_text_graph(self._current_plan, record)
+
+    def tool_services(self) -> ToolServices:
+        return ToolServices(
+            registry=self.registry,
+            repository=self.repository,
+            model_router=self.model_router,
+            javascript_runtime=self.javascript_runtime,
+        )
