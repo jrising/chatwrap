@@ -502,6 +502,8 @@ class Planner:
             self,
             plan: PlanSpec,
             context: PlannerContext,
+            *,
+            allow_javascript_plan: bool = True
     ) -> list[dict[str, Any]]:
         """
         Transitional context assembly.
@@ -516,8 +518,16 @@ class Planner:
         if not isinstance(messages, Sequence):
             raise TypeError("context.metadata['messages'] must be a sequence.")
         effective = [dict(message) for message in messages]
+
+        first_nonsystem = 0
+        while first_nonsystem < len(effective):
+            if effective[first_nonsystem]['role'] != 'system':
+                break
+            else:
+                first_nonsystem += 1
+        
         if plan.template_id == "direct_with_plan":
-            effective.insert(0, {
+            effective.insert(first_nonsystem, {
                 "role": "system",
                 "content": """Give the best immediate answer.
 
@@ -531,14 +541,22 @@ provide at most three concise search queries. Never mention this footer
 in the visible answer.""",
             })
         mode = plan.metadata.get("execution_mode")
-        if mode in {
-                "javascript_planning",
-                "web_rag_js",
-                "parallel_direct_web_js",
-        }:
-            effective.insert(0, {
+        if allow_javascript_plan and mode in {"javascript_planning",
+                                              "web_rag_js",
+                                              "parallel_direct_web_js"}:
+            effective.insert(first_nonsystem, {
                 "role": "system",
-                "content": javascript_prompt(self.registry),
+                "content": javascript_prompt(self.registry, required=True),
+            })
+        if not allow_javascript_plan:
+            effective.insert(first_nonsystem, {
+                "role": "system",
+                "content": (
+                    "This is a final synthesis call after tool execution. "
+                    "Answer the user using the provided execution results and evidence. "
+                    "If more information is needed, state what is missing and ask the user "
+                    "whether they want you to continue."
+                ),
             })
             
         return effective

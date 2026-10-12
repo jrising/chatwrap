@@ -186,9 +186,9 @@ class ResponseRecord:
     execution_run_ids: list[str] = field(default_factory=list)
     artifact_ids: list[str] = field(default_factory=list)
 
-    model_id: str | None
     model_version: str | None = None
     model_resolution: Mapping[str, Any] = field(default_factory=dict)
+    citations: list["AnswerCitation"] = field(default_factory=list)
 
 ExecutionRunStatus: TypeAlias = Literal[
     "pending",
@@ -412,3 +412,12 @@ class ModelCallTrace:
     satisfaction_outcome: Literal["up", "down"] | None = None
     metadata: Mapping[str, Any] = field(default_factory=dict)
 
+@dataclass(frozen=True)
+class AnswerCitation:
+    handle: str
+    artifact_id: str | None = None
+    source_excerpt_id: str | None = None
+    title: str | None = None
+    url: str | None = None
+    excerpt: str | None = None
+    metadata: Mapping[str, Any] = field(default_factory=dict)

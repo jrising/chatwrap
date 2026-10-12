@@ -146,6 +146,8 @@ class OpenAIAdapter:
         """Yield response fragments and account for input/output tokens."""
         self._record_input(messages)
 
+        print(messages)
+        
         stream = self.client.chat.completions.create(
             **self._request_kwargs(messages, max_tokens, stream=True),
             stream_options={"include_usage": True},
@@ -165,6 +167,7 @@ class OpenAIAdapter:
                 continue
 
             content = getattr(choices[0].delta, "content", None)
+            print(content, end="")
             if content:
                 fallback_chunk_count += 1
                 yield content

@@ -131,4 +131,12 @@ fetch_url_info: dict[str, Any] = {
     "description": "Fetch a public HTTP(S) URL and return bounded raw text.",
     "fn": fetch_url,
     "config": {"defaults": {"timeout_s": 20, "attempts": 3}},
+    "metadata": {
+        "javascript": {
+            "name": "fetch.url",
+            "arguments": {
+            "url": "string"
+            },
+        }
+    },
 }

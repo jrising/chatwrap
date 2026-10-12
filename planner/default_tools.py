@@ -16,6 +16,7 @@ def register_default_tools(registry: Registry) -> None:
         quality_prior=tool.quality_prior,
         cost_estimate=tool.cost_estimate,
         version=tool.version,
+        metadata=openai_web_search.metadata
     )
 
     registry.register_tool(**fetch_url.fetch_url_info)

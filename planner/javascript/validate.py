@@ -4,7 +4,7 @@ import re
 MAX_SOURCE_CHARS = 20_000
 FORBIDDEN = re.compile(
     r"\b(import|export|require|eval|Function|WebAssembly|"
-    r"process|globalThis|Deno|Bun|fetch|XMLHttpRequest|"
+    r"process|globalThis|Deno|Bun|"
     r"setTimeout|setInterval|while|do)\b"
 )
 

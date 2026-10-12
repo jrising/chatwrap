@@ -94,6 +94,7 @@ class PlanStreamSplitter:
         if not self._plan_parts:
             self._emit(self._pending_whitespace, output=None)
             self._pending_whitespace = ""
+            print("Javascript plan: None")
             return self.visible_text, None
 
         # Reuse the canonical parser/validator. Any content after the closing
@@ -101,6 +102,7 @@ class PlanStreamSplitter:
         _, plan = extract_plan("```plan\n" + "".join(self._plan_parts))
         if plan is None:  # Defensive; extract_plan should either return a plan or raise.
             raise ValueError("Incomplete JavaScript plan footer.")
+        print("Javascript plan: " + plan.source)
         return self.visible_text, plan
 
     def _consume(self, char: str, output: list[str]) -> None:
@@ -475,20 +477,30 @@ class RegistryToolExecutor:
             if not isinstance(result, ToolResult):
                 raise TypeError(f"{js_name!r} must return ToolResult.")
 
+            record = repository.get_response_record(execution.response_id)
+            if record is not None:
+                for artifact in result.artifacts:
+                    if artifact.id not in record.artifact_ids:
+                        record.artifact_ids.append(artifact.id)
+                repository.save_response_record(record)
+                
             response = {
-                "artifacts": [
-                    {"id": artifact.id, "kind": artifact.kind}
-                    for artifact in result.artifacts
-                ],
-                "source_excerpts": [
+                "summary": result.metadata.get("answer_text", "")[:3000],
+                "sources": [
                     {
-                        "id": excerpt.id,
-                        "text": excerpt.text,
-                        "title": excerpt.title,
-                        "locator": excerpt.locator,
+                        "title": a.content.get("title") or a.content.get("source", {}).get("title"),
+                        "url": a.content.get("url") or a.content.get("source", {}).get("url"),
+                        "snippet": (
+                            a.content.get("snippet")
+                            or a.content.get("source", {}).get("snippet")
+                            or a.content.get("source", {}).get("text")
+                            or ""
+                        )[:1000],
+                        "artifact_id": a.id,
                     }
-                    for excerpt in result.source_excerpts
-                ],
+                    for a in result.artifacts
+                    if a.kind == "web_source"
+                ][:5],
                 "metadata": dict(result.metadata),
             }
 

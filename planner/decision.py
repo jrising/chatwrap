@@ -38,13 +38,13 @@ def query_features(messages: Sequence[Mapping]) -> tuple[str, ...]:
 def _cue_bonus(plan: PlanSpec, features: set[str]) -> float:
     mode = plan.metadata.get("execution_mode")
 
-    if mode == "direct":
+    if mode == "javascript_planning":
         bonus = 0.15
         if {"freshness", "grounding_requested"} & features:
             bonus -= 0.35
         return bonus
 
-    if mode == "rag":
+    if mode == "web_rag_js":
         bonus = 0.0
         if "grounding_requested" in features:
             bonus += 0.45
@@ -54,7 +54,7 @@ def _cue_bonus(plan: PlanSpec, features: set[str]) -> float:
             bonus += 0.10
         return bonus
 
-    if mode == "parallel":
+    if mode == "parallel_direct_web_js":
         # Best where research seems likely but not certain.
         return 0.20 if (
             "freshness" in features or "grounding_requested" in features

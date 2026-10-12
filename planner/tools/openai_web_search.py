@@ -240,6 +240,52 @@ def _source_excerpt(
         metadata={"conversation_id": invocation.conversation_id},
     )
 
+def _citation_span_excerpts(
+    answer_text: str,
+    citations: list[dict[str, Any]],
+    *,
+    invocation: ToolInvocation,
+) -> list[SourceExcerpt]:
+    excerpts = []
+
+    for citation in citations:
+        start = citation.get("start_index")
+        end = citation.get("end_index")
+        if not isinstance(start, int) or not isinstance(end, int):
+            continue
+        if start < 0 or end <= start or end > len(answer_text):
+            continue
+
+        # Add a little surrounding context.
+        lo = max(0, start - 300)
+        hi = min(len(answer_text), end + 300)
+        text = answer_text[lo:hi].strip()
+        if not text:
+            continue
+
+        excerpts.append(SourceExcerpt(
+            id=f"web-cited-summary-{uuid4()}",
+            text=text,
+            title=citation.get("title"),
+            locator=citation.get("url"),
+            provenance=Provenance(
+                source_kind="tool",
+                source_id="openai_web_search",
+                source_version="1",
+                operation_id=invocation.operation_id,
+                retrieved_at=time.time(),
+                trust_level="external",
+                prompt_injection_risk=0.4,
+            ),
+            metadata={
+                "conversation_id": invocation.conversation_id,
+                "excerpt_kind": "cited_answer_span",
+                "start_index": start,
+                "end_index": end,
+            },
+        ))
+
+    return excerpts
 
 def _extract_sources(response: Any) -> list[dict[str, Any]]:
     sources: list[dict[str, Any]] = []
@@ -347,11 +393,17 @@ def build_openai_web_search_tool(
         answer_text = _value(response, "output_text", "") or ""
         citations = _extract_citations(response)
         sources = _extract_sources(response)
-        excerpts = [
+        excerpts = []
+        excerpts.extend(_citation_span_excerpts(
+            answer_text,
+            citations,
+            invocation=invocation,
+        ))
+        excerpts.extend(
             excerpt
             for source in sources
             if (excerpt := _source_excerpt(source, invocation=invocation)) is not None
-        ]
+        )
         
         # These are data artifacts, not trusted instructions. Downstream responders
         # should quote/select evidence deliberately rather than prompt-injecting them.
@@ -413,6 +465,7 @@ def build_openai_web_search_tool(
             artifacts.append(
                 Artifact(
                     id=f"web-search-raw-{uuid4()}",
+                    conversation_id=invocation.conversation_id,
                     kind="provider_response",
                     content=response_data,
                     provenance=Provenance(
@@ -432,18 +485,17 @@ def build_openai_web_search_tool(
             metadata={
                 "ok": True,
                 "query": query,
+                "answer_text": answer_text[:4000],
                 "response_id": response_data.get("id"),
                 "source_count": len(sources),
+                "excerpt_count": len(excerpts)
             },
             raw_output=response_data if settings.include_raw_results else None,
         )
 
     return Tool(
         name="openai_web_search",
-        description=(
-            "Searches the web through OpenAI Responses API and returns structured "
-            "answer, citation, source, and optional raw-response artifacts."
-        ),
+        description="Searches the web through OpenAI Responses API and returns structured answer, citation, source, and optional raw-response artifacts. Does not return actual webpage text-- use fetch url for that.",
         fn=search,
         config=ToolConfig(
             defaults={
@@ -461,3 +513,12 @@ def build_openai_web_search_tool(
         cost_estimate=0.02,
         version="1",
     )
+
+metadata = {
+    "javascript": {
+        "name": "web.search",
+        "arguments": {
+            "query": "string"
+        },
+    }
+}

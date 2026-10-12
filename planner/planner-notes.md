@@ -232,6 +232,6 @@ Avoid reintroducing a separate workflow/DAG subsystem unless a real future requi
 
 The central design principle is: **select a small, learnable execution mode; let the model adaptively orchestrate bounded capabilities; persist enough evidence to make the system safe, inspectable, and steadily better.**
 
-===
+=====
 
 gfind planner \( -path "planner/tools" -o -path "planner/tests" \) -prune -o -name "*.py" -print -exec cat {} \; -printf "\n=====\n"
