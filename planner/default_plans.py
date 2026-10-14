@@ -1,4 +1,5 @@
 from .types import PlanSpec, ToolBinding
+from .registry import Registry
 
 def register_default_response_plans(registry: Registry) -> None:
     plans = (
