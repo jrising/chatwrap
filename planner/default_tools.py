@@ -1,6 +1,7 @@
 from . import Planner
 from .tools import calculate_tool, openai_web_search, fetch_url, llm, memory_tool
 from ..adapters.openai import OpenAIAdapter
+from .registry import Registry
 
 def register_default_tools(registry: Registry) -> None:
     registry.register_tool(**calculate_tool.calculator_info)
