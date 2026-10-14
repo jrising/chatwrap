@@ -6,7 +6,13 @@ from typing import Any, Mapping
 from .types import AnswerCitation
 
 _CITE = re.compile(r"\[\[(S\d+)\]\]")
+_CODE_FENCE = re.compile(r"```.*?```", re.DOTALL)
+_CODE_SPAN = re.compile(r"`[^`\n]*`")
 
+def _strip_markdown_code(text: str) -> str:
+    text = _CODE_FENCE.sub("", text)
+    text = _CODE_SPAN.sub("", text)
+    return text
 
 def build_citation_evidence_brief(
     rows: list[dict[str, Any]],
@@ -76,6 +82,8 @@ def cited_handles(text: str) -> list[str]:
     seen: set[str] = set()
     ordered: list[str] = []
 
+    text = _strip_markdown_code(text)
+    
     for match in _CITE.finditer(text):
         handle = match.group(1)
         if handle not in seen:
