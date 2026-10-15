@@ -44,6 +44,7 @@ from .metrics import MetricsTracker
 from .model_router import ModelRouter
 from .rendering import render_artifact_for_llm
 from .citations import build_citation_evidence_brief, append_references
+from .progress import emit_progress
 
 
 if TYPE_CHECKING:
@@ -702,6 +703,12 @@ class JavaScriptPlanningResponder(LLMResponder):
         return isinstance(result, Mapping) and result.get("action") == "none"
 
     def _synthesis_messages(self, plan, context, record, initial_text, outcome):
+        emit_progress(
+            context,
+            phase="synthesis",
+            message="Synthesizing final answer from execution results…",
+        )
+
         messages = self.message_builder(plan, context, allow_javascript_plan=False)
 
         rows = _extract_evidence_rows(outcome)
@@ -743,6 +750,13 @@ class JavaScriptPlanningResponder(LLMResponder):
         return messages, citation_map
 
     def _execute_plan(self, plan, context, record, javascript_plan, visible_text):
+        emit_progress(
+            context,
+            phase="javascript",
+            message="Running JavaScript plan…",
+            code=javascript_plan.source[:12000],
+        )
+
         run = ExecutionRun(
             id=str(uuid.uuid4()),
             response_id=record.response_id,
@@ -790,6 +804,13 @@ class JavaScriptPlanningResponder(LLMResponder):
                 plan=plan, record=record, run=run, result=result
             )
             record.artifact_ids.append(artifact_id)
+
+            emit_progress(
+                context,
+                phase="javascript_complete",
+                message="JavaScript plan completed; preparing final answer…",
+            )
+
             return {"status": "completed", "run_id": run.id, "result": result}
         except Exception as exc:
             # The user-facing model response succeeded. A plan is optional
@@ -1130,6 +1151,12 @@ class WebRagJavaScriptResponder(JavaScriptPlanningResponder):
         self.artifact_sink = artifact_sink
 
     def _context_with_search(self, plan, context, registry, record):
+        emit_progress(
+            context,
+            phase="tool",
+            message="Running retrieval/search tool…",
+        )
+
         metrics = MetricsTracker(record)
         try:
             results = ToolUseResponder._run_tools(

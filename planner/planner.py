@@ -44,7 +44,8 @@ from .javascript.api import javascript_prompt
 from .model_router import ModelRouter, ResolvedModel
 from .metrics import MetricsTracker
 from .context import ContextAssembler
-    
+from .progress import emit_progress
+
 class Planner:
     """Synchronous facade over registered execution plans."""
 
@@ -150,6 +151,19 @@ class Planner:
         request_context = self._request_context(messages, context, max_tokens)
         selected_plan = self._select_plan(request_context)
         plan, resolved = self._materialize_plan(selected_plan, request_context, max_tokens)
+        emit_progress(
+            request_context,
+            phase="selected_plan",
+            message=f"Selected {plan.plan_id}@{plan.version} using {resolved.model_id}@{resolved.version}",
+            data={
+                "plan_id": plan.plan_id,
+                "plan_version": plan.version,
+                "model_id": resolved.model_id,
+                "model_version": resolved.version,
+                "execution_mode": plan.metadata.get("execution_mode", "direct"),
+            },
+        )
+
         responder = self._responder_for(plan)
 
         record = responder.prepare(plan, request_context, max_tokens)
@@ -200,6 +214,19 @@ class Planner:
         request_context = self._request_context(messages, context, max_tokens)
         selected_plan = self._select_plan(request_context)
         plan, resolved = self._materialize_plan(selected_plan, request_context, max_tokens)
+        emit_progress(
+            request_context,
+            phase="selected_plan",
+            message=f"Selected {plan.plan_id}@{plan.version} using {resolved.model_id}@{resolved.version}",
+            data={
+                "plan_id": plan.plan_id,
+                "plan_version": plan.version,
+                "model_id": resolved.model_id,
+                "model_version": resolved.version,
+                "execution_mode": plan.metadata.get("execution_mode", "direct"),
+            },
+        )
+
         responder = self._responder_for(plan)
 
         # Must occur before the stream provider is invoked or any chunk is shown.
