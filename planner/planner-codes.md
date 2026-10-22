@@ -2,4 +2,4 @@ I have started a plan to build an abstraction around model and tool selection in
 
 =====
 
-gfind planner \( -path "planner/tools" -o -path "planner/tests" \) -prune -o -name "*.py" -print -exec cat {} \; -printf "\n=====\n"
+gfind planner \( -path "planner/tools" -o -path "planner/tests" -o -path "planner/javascript" \) -prune -o -name "*.py" -print -exec cat {} \; -printf "\n=====\n"

@@ -27,7 +27,6 @@ from typing import (
     TypeAlias,
 )
 
-
 JsonValue: TypeAlias = (
     None | bool | int | float | str | list["JsonValue"] | dict[str, "JsonValue"]
 )
@@ -315,7 +314,7 @@ class ToolResult:
 class ToolServices:
     registry: Any
     repository: Any
-    model_router: Any
+    model_selector: Any
     javascript_runtime: Any
     
 @dataclass(frozen=True)
@@ -393,24 +392,6 @@ class ToolCallTrace:
     result_summary: Mapping[str, Any] = field(default_factory=dict)
     error: str | None = None
 
-@dataclass
-class ModelCallTrace:
-    id: str
-    response_id: str
-    model_id: str
-    model_version: str
-    purpose: str
-    started_at: float
-    status: Literal["running", "completed", "failed"]
-    completed_at: float | None = None
-    prompt_tokens: int | None = None
-    completion_tokens: int | None = None
-    estimated_cost_usd: float | None = None
-    observed_cost_usd: float | None = None
-    latency_s: float | None = None
-    error: str | None = None
-    satisfaction_outcome: Literal["up", "down"] | None = None
-    metadata: Mapping[str, Any] = field(default_factory=dict)
 
 @dataclass(frozen=True)
 class AnswerCitation:

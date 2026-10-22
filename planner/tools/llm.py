@@ -10,7 +10,7 @@ from ..javascript.runtime import (
     JavaScriptRuntime,
     extract_plan,
 )
-from ..model_router import ModelRouter
+from chatwrap.modelselect.selector import ModelSelector
 from ..persistence import PlannerRepository
 from ..registry import Registry
 from ..types import (
@@ -74,9 +74,9 @@ def _provenance(invocation: ToolInvocation, model_id: str, version: str) -> Prov
 
 def make_llm_direct_tool() -> Tool:
     """
-    One model call selected by ModelRouter.
+    One model call selected by ModelSelector.
 
-    Configuration may include all ModelRouter.resolve fields except `messages`.
+    Configuration may include all ModelSelector.resolve fields except `messages`.
     Invocation requires `prompt`; it may override routing configuration.
     """
 

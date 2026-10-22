@@ -41,7 +41,7 @@ from .javascript.runtime import (
 )
 from .types import Artifact, ExecutionRun, Provenance
 from .metrics import MetricsTracker
-from .model_router import ModelRouter
+from ..modelselect.selector import ModelSelector
 from .rendering import render_artifact_for_llm
 from .citations import build_citation_evidence_brief, append_references
 from .progress import emit_progress
@@ -408,65 +408,63 @@ class BaseResponder:
         if model.cost_per_million_tokens is None:
             return None
 
-        total = (record.metrics.prompt_tokens or 0) + (record.completion_tokens or 0)
+        total = (record.metrics.prompt_tokens or 0) + (record.metrics.completion_tokens or 0)
         return total * model.cost_per_million_tokens / 1_000_000
 
 
 class LLMResponder(BaseResponder):
     """Direct execution through a registered model adapter."""
 
+    def __init__(
+            self,
+            *,
+            model_selector: ModelSelector,
+            **kwargs,
+    ) -> None:
+        super().__init__(**kwargs)
+        self.model_selector = model_selector
+
     def chat_response(
-        self,
-        plan: PlanSpec,
-        context: PlannerContext,
-        registry: "Registry",
-        *,
-        record: ResponseRecord,
-        model_router: ModelRouter,
-        max_tokens: int | None = None,
+            self,
+            plan: PlanSpec,
+            context: PlannerContext,
+            registry: "Registry",
+            *,
+            record: ResponseRecord,
+            max_tokens: int | None = None,
+            resolved_model=None
     ) -> Response:
-        if plan.model_id is None:
-            raise ValueError("LLMResponder requires a plan with model_id.")
+        if resolved_model is None:
+            raise ValueError("LLMResponder requires resolved_model.")
 
-        model = registry.get_model(plan.model_id, plan.model_version)
         messages = self.message_builder(plan, context)
-
         metrics = MetricsTracker(record)
         metrics.add_model_call()
 
+        trace = self.model_selector.begin_call(
+            response_id=record.response_id,
+            resolved=resolved_model,
+            purpose=str(record.model_resolution.get("purpose", "outer_response")),
+            prompt_tokens=record.metrics.prompt_tokens,
+        )
+        
         try:
-            purpose = str(record.model_resolution.get("purpose", "outer_response"))
-            trace = model_router.begin_call(
-                response_id=record.response_id,
-                resolved=ResolvedModel(
-                    model_id=plan.model_id,
-                    version=plan.model_version or "1",
-                    adapter=model.adapter,
-                    estimated_cost_usd=self._estimated_model_cost(registry, plan, record),
-                estimated_latency_s=None,
-                    score=0.0,
-                    decision={},
-                ),
-                purpose=purpose,
-                prompt_tokens=record.metrics.prompt_tokens,
-            )
-
-            text = model.adapter.chat_response(messages, max_tokens=max_tokens)
+            text = resolved_model.adapter.chat_response(messages, max_tokens=max_tokens)
             research_plan = None
             if plan.template_id == "direct_with_plan":
                 text, research_plan = _split_research_plan(text)
 
             completion_tokens = self._estimate_tokens(text)
-            self.model_router.finish_call(
+            self.model_selector.finish_call(
                 trace, completion_tokens=completion_tokens
             )
 
             self._finish_record(record, text=text)
             metrics.add_estimated_cost(self._estimated_model_cost(registry, plan, record))
             return Response(id=record.response_id, text=text,
-                            model=plan.model_id, research_plan=research_plan)
+                            model=resolved_model.model_id, research_plan=research_plan)
         except Exception as exc:
-            self.model_router.finish_call(
+            self.model_selector.finish_call(
                 trace, completion_tokens=None, error=exc
             )
 
@@ -474,45 +472,34 @@ class LLMResponder(BaseResponder):
             raise ResponderExecutionError("Model response failed.", record) from exc
 
     def stream_response(
-        self,
-        plan: PlanSpec,
-        context: PlannerContext,
-        registry: "Registry",
-        *,
-        record: ResponseRecord,
-        model_router: ModelRouter,
-        max_tokens: int | None = None,
+            self,
+            plan: PlanSpec,
+            context: PlannerContext,
+            registry: "Registry",
+            *,
+            record: ResponseRecord,
+            max_tokens: int | None = None,
+            resolved_model=None
     ) -> StreamResponse:
-        if plan.model_id is None:
-            raise ValueError("LLMResponder requires a plan with model_id.")
+        if resolved_model is None:
+            raise ValueError("LLMResponder requires resolved_model.")
 
         # The record exists before the first visible chunk is yielded.
-        model = registry.get_model(plan.model_id, plan.model_version)
         messages = self.message_builder(plan, context)
-
         metrics = MetricsTracker(record)
         metrics.add_model_call()
 
-        purpose = str(record.model_resolution.get("purpose", "outer_response"))
-        trace = model_router.begin_call(
+        trace = self.model_selector.begin_call(
             response_id=record.response_id,
-            resolved=ResolvedModel(
-                model_id=plan.model_id,
-                version=plan.model_version or "1",
-                adapter=model.adapter,
-                estimated_cost_usd=self._estimated_model_cost(registry, plan, record),
-                estimated_latency_s=None,
-                score=0.0,
-                decision={},
-            ),
-            purpose=purpose,
+            resolved=resolved_model,
+            purpose=str(record.model_resolution.get("purpose", "outer_response")),
             prompt_tokens=record.metrics.prompt_tokens,
         )
 
         def chunks() -> Iterator[str]:
             emitted: list[str] = []
             try:
-                for chunk in model.adapter.stream_response(messages, max_tokens=max_tokens):
+                for chunk in resolved_model.adapter.stream_response(messages, max_tokens=max_tokens):
                     if chunk:
                         if not record.visible_output_started:
                             metrics.mark_visible_output_started()
@@ -648,13 +635,14 @@ class ToolUseResponder(LLMResponder):
         return messages
 
     def chat_response(
-        self,
-        plan: PlanSpec,
-        context: PlannerContext,
-        registry: "Registry",
-        *,
-        record: ResponseRecord,
-        max_tokens: int | None = None,
+            self,
+            plan: PlanSpec,
+            context: PlannerContext,
+            registry: "Registry",
+            *,
+            record: ResponseRecord,
+            max_tokens: int | None = None,
+            resolved_model=None
     ) -> Response:
         results = self._run_tools(plan, context, registry, str(uuid.uuid4()))
         responder = LLMResponder(
@@ -662,17 +650,17 @@ class ToolUseResponder(LLMResponder):
             completion_token_default=self.completion_token_default,
         )
         return responder.chat_response(
-            plan, context, registry, record=record, max_tokens=max_tokens
+            plan, context, registry, record=record, max_tokens=max_tokens, resolved_model=resolved_model
         )
 
-    def stream_response(self, plan, context, registry, *, record, max_tokens=None):
+    def stream_response(self, plan, context, registry, *, record, max_tokens=None, resolved_model=None):
         results = self._run_tools(plan, context, registry, str(uuid.uuid4()))
         responder = LLMResponder(
             message_builder=lambda p, c: self._messages_with_tool_results(p, c, results),
             completion_token_default=self.completion_token_default,
         )
         return responder.stream_response(
-            plan, context, registry, record=record, max_tokens=max_tokens
+            plan, context, registry, record=record, max_tokens=max_tokens, resolved_model=resolved_model
         )
 
 class JavaScriptPlanningResponder(LLMResponder):
@@ -688,13 +676,11 @@ class JavaScriptPlanningResponder(LLMResponder):
             *,
             runtime: JavaScriptRuntime,
             repository,
-            model_router: ModelRouter,
             **kwargs,
     ) -> None:
         super().__init__(**kwargs)
         self.runtime = runtime
         self.repository = repository
-        self.model_router = model_router
 
     def _is_noop_outcome(self, outcome: Any) -> bool:
         if not isinstance(outcome, Mapping):
@@ -850,13 +836,14 @@ class JavaScriptPlanningResponder(LLMResponder):
         return context
 
     def chat_response(
-        self,
-        plan: PlanSpec,
-        context: PlannerContext,
-        registry: "Registry",
-        *,
-        record: ResponseRecord,
-        max_tokens: int | None = None,
+            self,
+            plan: PlanSpec,
+            context: PlannerContext,
+            registry: "Registry",
+            *,
+            record: ResponseRecord,
+            max_tokens: int | None = None,
+            resolved_model=None
     ) -> Response:
         # This executes the planning-model call and completes model metrics.
         response = super().chat_response(
@@ -865,6 +852,7 @@ class JavaScriptPlanningResponder(LLMResponder):
             registry,
             record=record,
             max_tokens=max_tokens,
+            resolved_model=resolved_model
         )
 
         visible_text, javascript_plan = extract_plan(response.text)
@@ -889,13 +877,13 @@ class JavaScriptPlanningResponder(LLMResponder):
             plan, context, record, visible_text, outcome
         )
 
-        resolved = self.model_router.resolve(
+        resolved = self.model_selector.resolve(
             messages=synthesis_messages,
             max_tokens=max_tokens,
             purpose="javascript_synthesis",
         )
 
-        trace = self.model_router.begin_call(
+        trace = self.model_selector.begin_call(
             response_id=record.response_id,
             resolved=resolved,
             purpose="javascript_synthesis",
@@ -906,6 +894,7 @@ class JavaScriptPlanningResponder(LLMResponder):
             final_text = resolved.adapter.chat_response(
                 synthesis_messages,
                 max_tokens=max_tokens,
+                resolved_model=resolved_model
             )
 
             final_visible, forbidden_plan = extract_plan(final_text)
@@ -919,7 +908,7 @@ class JavaScriptPlanningResponder(LLMResponder):
 
             record.citations = used_citations
             
-            self.model_router.finish_call(
+            self.model_selector.finish_call(
                 trace,
                 completion_tokens=self._estimate_tokens(final_visible),
             )
@@ -932,13 +921,12 @@ class JavaScriptPlanningResponder(LLMResponder):
             return response
 
         except Exception as exc:
-            self.model_router.finish_call(trace, completion_tokens=None, error=exc)
+            self.model_selector.finish_call(trace, completion_tokens=None, error=exc)
             MetricsTracker(record).fail(exc)
             self.repository.save_response_record(record)
             raise
 
-    def stream_response(self, plan, context, registry, *, record, max_tokens=None):
-        model = registry.get_model(plan.model_id, plan.model_version)
+    def stream_response(self, plan, context, registry, *, record, max_tokens=None, resolved_model=None):
         metrics = MetricsTracker(record)
 
         def chunks():
@@ -953,7 +941,7 @@ class JavaScriptPlanningResponder(LLMResponder):
             try:
                 # Phase 1: stream visible preliminary text, withholding ```plan.
                 metrics.add_model_call()
-                for raw_chunk in model.adapter.stream_response(
+                for raw_chunk in resolved_model.adapter.stream_response(
                         self.message_builder(plan, context2), max_tokens=max_tokens
                 ):
                     initial_raw.append(raw_chunk)
@@ -997,7 +985,6 @@ class JavaScriptPlanningResponder(LLMResponder):
 
                 if self._is_noop_outcome(outcome):
                     MetricsTracker(record).complete(visible_text="".join(emitted))
-                    response.text = "".join(emitted)
                     self.repository.save_response_record(record)
                     return
 
@@ -1006,7 +993,7 @@ class JavaScriptPlanningResponder(LLMResponder):
                 synthesis_messages, citation_map = self._synthesis_messages(
                     plan, context2, record, initial_text, outcome
                 )
-                resolved = self.model_router.resolve(
+                resolved = self.model_selector.resolve(
                     messages=synthesis_messages,
                     max_tokens=max_tokens,
                     purpose="javascript_synthesis",
@@ -1027,21 +1014,26 @@ class JavaScriptPlanningResponder(LLMResponder):
                         emitted.append(chunk)
                         yield chunk
 
-                final_text = "".join(final_parts)
+                raw_final_text = "".join(final_parts)
+                final_text = raw_final_text
 
                 if citation_map:
-                    final_text, used_citations = append_references(final_text, citation_map, require_known=True)
+                    final_text, used_citations = append_references(
+                        raw_final_text,
+                        citation_map,
+                        require_known=True,
+                    )
                 else:
                     used_citations = []
 
                 record.citations = used_citations
 
-                # If references add non-streamed text, emit the suffix now.
-                suffix = final_text[len(final_text):]
+                # If append_references added a non-streamed References section, emit it now.
+                suffix = final_text[len(raw_final_text):]
                 if suffix:
                     emitted.append(suffix)
                     yield suffix
-                        
+    
                 record.model_resolution = {
                     **dict(record.model_resolution),
                     "synthesis": dict(resolved.decision),
@@ -1173,16 +1165,16 @@ class WebRagJavaScriptResponder(JavaScriptPlanningResponder):
             metadata={**dict(context.metadata), "messages": messages},
         )
 
-    def chat_response(self, plan, context, registry, *, record, max_tokens=None):
+    def chat_response(self, plan, context, registry, *, record, max_tokens=None, resolved_model=None):
         enriched = self._context_with_search(plan, context, registry, record)
         return super().chat_response(
-            plan, enriched, registry, record=record, max_tokens=max_tokens
+            plan, enriched, registry, record=record, max_tokens=max_tokens, resolved_model=resolved_model
         )
 
-    def stream_response(self, plan, context, registry, *, record, max_tokens=None):
+    def stream_response(self, plan, context, registry, *, record, max_tokens=None, resolved_model=None):
         enriched = self._context_with_search(plan, context, registry, record)
         return super().stream_response(
-            plan, enriched, registry, record=record, max_tokens=max_tokens
+            plan, enriched, registry, record=record, max_tokens=max_tokens, resolved_model=resolved_model
         )
     
 class ParallelDirectWebJavaScriptResponder(WebRagJavaScriptResponder):
@@ -1191,7 +1183,7 @@ class ParallelDirectWebJavaScriptResponder(WebRagJavaScriptResponder):
     JS-planning request receives both, so retrieval is actually usable.
     """
 
-    def _phase_two_context(self, plan, context, registry, record, max_tokens):
+    def _phase_two_context(self, plan, context, registry, record, max_tokens, resolved_model):
         model = registry.get_model(plan.model_id, plan.model_version)
         direct_messages = self.message_builder(plan, context)
 
@@ -1200,7 +1192,7 @@ class ParallelDirectWebJavaScriptResponder(WebRagJavaScriptResponder):
             metrics.add_model_call()
 
             draft_future = pool.submit(
-                model.adapter.chat_response, direct_messages, max_tokens
+                resolved_model.adapter.chat_response, direct_messages, max_tokens
             )
             search_future = pool.submit(
                 self._context_with_search, plan, context, registry, record
@@ -1225,15 +1217,15 @@ class ParallelDirectWebJavaScriptResponder(WebRagJavaScriptResponder):
             metadata={**dict(searched_context.metadata), "messages": messages},
         )
 
-    def chat_response(self, plan, context, registry, *, record, max_tokens=None):
+    def chat_response(self, plan, context, registry, *, record, max_tokens=None, resolved_model=None):
         phase_two = self._phase_two_context(
-            plan, context, registry, record, max_tokens
+            plan, context, registry, record, max_tokens, resolved_model
         )
         return JavaScriptPlanningResponder.chat_response(
-            self, plan, phase_two, registry, record=record, max_tokens=max_tokens
+            self, plan, phase_two, registry, record=record, max_tokens=max_tokens, resolved_model=resolved_model
         )
 
-    def stream_response(self, plan, context, registry, *, record, max_tokens=None):
+    def stream_response(self, plan, context, registry, *, record, max_tokens=None, resolved_model=None):
         return JavaScriptPlanningResponder.stream_response(
-            self, plan, context, registry, record=record, max_tokens=max_tokens
+            self, plan, context, registry, record=record, max_tokens=max_tokens, resolved_model=resolved_model
         )

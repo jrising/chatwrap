@@ -20,8 +20,9 @@ from copy import deepcopy
 from threading import RLock
 from typing import Any, Mapping, Protocol, Sequence, runtime_checkable
 
-from .types import FeedbackEvent, ResponseRecord, ModelCallTrace
+from .types import FeedbackEvent, ResponseRecord
 from .types import Artifact, ExecutionRun, FeedbackEvent, ResponseRecord, StatePatch, ToolCallTrace
+from ..modelselect.types import ModelCallTrace
 from typing import TYPE_CHECKING
 
 @runtime_checkable

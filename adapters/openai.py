@@ -21,6 +21,7 @@ from dotenv import load_dotenv
 from openai import OpenAI
 
 from .. import budget
+from ..modelselect.types import ModelMetadataOverrides
 
 
 TRAINING_END: dict[str, str] = {
@@ -59,8 +60,8 @@ class OpenAIAdapter:
     verbosity: str | None = None
 
     # Preserve the old per-million-token pricing default.
-    input_cost_per_million: float = 2.50
-    output_cost_per_million: float = 10.00
+    input_cost_per_million: float = 10.00
+    output_cost_per_million: float = 50.00
 
     token_in_count: int = field(default=0, init=False)
     token_out_count: int = field(default=0, init=False)
@@ -207,6 +208,48 @@ class OpenAIAdapter:
     # Legacy name retained for callers using adapter.cost(...).
     cost = estimate_cost
 
+    def modelselect_overrides(self, *, model_id, catalog_row):
+        name = model_id.lower()
+
+        if "image" in name:
+            return ModelMetadataOverrides(
+                add_capabilities=("image_generation", "specialized_image_model"),
+                remove_capabilities=("general_chat", "javascript_planning"),
+                metadata={
+                    "modelselect_specialization": "image_generation",
+                    "general_text_suitability": "poor",
+                },
+                quality_multiplier=0.25,
+            )
+
+        if "codex" in name:
+            return ModelMetadataOverrides(
+                add_capabilities=("code_generation", "code_specialist"),
+                remove_capabilities=("general_chat",),
+                metadata={
+                    "modelselect_specialization": "code",
+                    "general_text_suitability": "limited",
+                },
+                quality_multiplier=0.65,
+            )
+
+        scaling = {"o1": 0.,
+                   "o3": 0.,
+                   "o4-mini": 0.,
+                   "o4": 0.7,
+                   "gpt-oss": 0.25,
+                   "gpt-4": 0.75,
+                   "gpt-5": 0.85,
+                   "gpt-6": 0.9}
+        for code in scaling:
+            if code in name:
+                if scaling[code] == 0:
+                    return ModelMetadataOverrides(disabled=True)
+                return ModelMetadataOverrides(quality_multiplier=scaling[code])
+
+        return ModelMetadataOverrides()
+
+    
 # ---------------------------------------------------------------------------
 # Temporary compatibility facade for existing `from ... import stream_response`
 # callers. New planner code should instantiate/register OpenAIAdapter directly.

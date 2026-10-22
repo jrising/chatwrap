@@ -121,7 +121,7 @@ class PlanSelector:
         latency = (
             sum(observed_latencies) / len(observed_latencies)
             if observed_latencies
-            else max(0.0, getattr(plan, "estimated_latency_s", DEFAULT_LATENCY_S))
+            else max(0.0, plan.metadata.get("estimated_latency_s", DEFAULT_LATENCY_S))
         )
 
         # This is deliberately modest: uncertainty should permit exploration,

@@ -14,7 +14,8 @@ import uuid
 from typing import Any, Callable, Iterator, Mapping, Sequence
 
 from .persistence import InMemoryRepository, PlannerRepository
-from .registry import ModelAdapter, Registry
+from ..adapters.types import ModelAdapter
+from .registry import Registry
 from .responders import (
     BaseResponder,
     LLMResponder,
@@ -41,7 +42,8 @@ from .types import (
 from .visualization import plan_dict, plan_text_graph
 from .javascript.runtime import JavaScriptRuntime
 from .javascript.api import javascript_prompt
-from .model_router import ModelRouter, ResolvedModel
+from ..modelselect.selector import ModelSelector
+from ..modelselect.types import ResolvedModel
 from .metrics import MetricsTracker
 from .context import ContextAssembler
 from .progress import emit_progress
@@ -107,7 +109,7 @@ class Planner:
         repository: PlannerRepository | None = None,
         registry: Registry | None = None,
         selector: PlanSelector | None = None,
-        model_router: ModelRouter | None = None
+        model_selector: ModelSelector | None = None
     ) -> None:
         if not conversation_id:
             raise ValueError("conversation_id must be non-empty.")
@@ -115,7 +117,7 @@ class Planner:
         self.conversation_id = conversation_id
         self.repository = repository or InMemoryRepository()
         self.registry = registry or self._shared_registry
-        self.model_router = model_router or ModelRouter(self.registry, self.repository)
+        self.model_selector = model_selector or ModelSelector(self.registry, self.repository)
         self.context_assembler = ContextAssembler(self.registry, self.repository)
         self.selector = selector or ThreeWaySelector()
         self._current_plan: PlanSpec | None = None
@@ -123,7 +125,7 @@ class Planner:
         self.javascript_runtime = JavaScriptRuntime(self.registry, self.repository)
 
     def request_adapter(self, messages, max_tokens=None, **kwargs) -> ResolvedModel:
-        return self.model_router.resolve(
+        return self.model_selector.resolve(
             messages=messages,
             max_tokens=max_tokens,
             **kwargs,
@@ -193,6 +195,7 @@ class Planner:
                 self.registry,
                 record=record,
                 max_tokens=max_tokens,
+                resolved_model=resolved
             )
         except ResponderExecutionError as exc:
             self.repository.save_response_record(exc.record)
@@ -257,6 +260,7 @@ class Planner:
                 self.registry,
                 record=record,
                 max_tokens=max_tokens,
+                resolved_model=resolved
             )
         except ResponderExecutionError as exc:
             self.repository.save_response_record(exc.record)
@@ -473,7 +477,7 @@ class Planner:
         if plan.model_version is not None:
             request.setdefault("model_version", plan.model_version)
 
-        return self.model_router.resolve(
+        return self.model_selector.resolve(
             messages=context.metadata["messages"],
             max_tokens=max_tokens,
             purpose=(
@@ -495,7 +499,7 @@ class Planner:
             return WebRagJavaScriptResponder(
                 runtime=self.javascript_runtime,
                 repository=self.repository,
-                model_router=self.model_router,
+                model_selector=self.model_selector,
                 message_builder=self._effective_messages,
                 artifact_sink=self.repository.save_artifact,
             )
@@ -504,7 +508,7 @@ class Planner:
             return ParallelDirectWebJavaScriptResponder(
                 runtime=self.javascript_runtime,
                 repository=self.repository,
-                model_router=self.model_router,
+                model_selector=self.model_selector,
                 message_builder=self._effective_messages,
                 artifact_sink=self.repository.save_artifact,
             )
@@ -513,7 +517,7 @@ class Planner:
             return JavaScriptPlanningResponder(
                 runtime=self.javascript_runtime,
                 repository=self.repository,
-                model_router=self.model_router,
+                model_selector=self.model_selector,
                 message_builder=self._effective_messages,
             )
         
@@ -521,9 +525,11 @@ class Planner:
             return ToolUseResponder(
                 message_builder=self._effective_messages,
                 artifact_sink=self.repository.save_artifact,
+                model_selector=self.model_selector,
             )
 
-        return LLMResponder(message_builder=self._effective_messages)
+        return LLMResponder(message_builder=self._effective_messages,
+                            model_selector=self.model_selector)
 
     def _effective_messages(
             self,
@@ -618,6 +624,6 @@ in the visible answer.""",
         return ToolServices(
             registry=self.registry,
             repository=self.repository,
-            model_router=self.model_router,
+            model_selector=self.model_selector,
             javascript_runtime=self.javascript_runtime,
         )
