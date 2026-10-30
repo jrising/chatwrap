@@ -70,6 +70,7 @@ async function main(input) {{
 ```
 The visible answer must stand on its own. A plan is {keyword2} and is executed separately; never claim that planned work has already happened. If no external work is needed, the plan must return:
 {{ "action": "none", "reason": "..." }}
+(still do this as a ```plan ``` block, not as unwrapped JSON content.)
 
 Inside main, invoke registered tools with:
 

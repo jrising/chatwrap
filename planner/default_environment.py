@@ -5,6 +5,7 @@ from .default_tools import register_default_tools
 
 from .persistence import InMemoryRepository
 from .registry import Registry
+from .decision import ThreeWaySelector
 
 from ..modelselect.catalog import ModelsDevCatalog
 from ..modelselect.inventory import ModelsDevInventory
@@ -12,12 +13,13 @@ from ..modelselect.selector import ModelSelector
 from ..modelselect.artificial_analysis import ArtificialAnalysisCatalog
 from ..adapters.openai import OpenAIAdapter
 from ..adapters.gemini import GoogleAdapter
+from ..adapters.debug import DebugAdapter
 
 def openai_factory(model_id, row):
-    return OpenAIAdapter.from_env(model_id.split("/", 1)[-1])
+    return DebugAdapter(OpenAIAdapter.from_env(model_id.split("/", 1)[-1]), prefix=f"[{model_id}-DEBUG]")
 
 def gemini_factory(model_id, row):
-    return GoogleAdapter.from_env(model_id.split("/", 1)[-1])
+    return DebugAdapter(GoogleAdapter.from_env(model_id.split("/", 1)[-1]), prefix=f"[{model_id}-DEBUG]")
 
 
 class PlannerEnvironment:
@@ -25,6 +27,7 @@ class PlannerEnvironment:
         self.repository = InMemoryRepository()
         self.registry = Registry()
         self.model_selector = None
+        self.selector = ThreeWaySelector()
         
     def register_defaults(self) -> None:
         analysis_catalog = ArtificialAnalysisCatalog(
@@ -57,5 +60,17 @@ class PlannerEnvironment:
             conversation_id,
             registry=self.registry,
             repository=self.repository,
-            model_selector=self.model_selector
-        )
+            model_selector=self.model_selector,
+            selector=self.selector)
+
+    def vote(self, response_id: str, *, up: bool) -> None:
+        record = self.repository.get_response_record(response_id)
+        if record is None:
+            raise KeyError(response_id)
+
+        # This centralizes the existing attribution, event, and trace logic.
+        planner = self.planner(record.conversation_id)
+        if up:
+            planner.vote_up(response_id)
+        else:
+            planner.vote_down(response_id)

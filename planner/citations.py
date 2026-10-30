@@ -113,7 +113,7 @@ def append_references(
     for citation in used:
         label = citation.title or citation.url or citation.handle
         lines.append(f"[{citation.handle}] {label}")
-        if citation.url:
+        if citation.url and label != citation.url:
             lines.append(f"    {citation.url}")
         if citation.excerpt:
             excerpt = citation.excerpt.strip().replace("\n", " ")
