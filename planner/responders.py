@@ -446,6 +446,7 @@ class LLMResponder(BaseResponder):
             resolved=resolved_model,
             purpose=str(record.model_resolution.get("purpose", "outer_response")),
             prompt_tokens=record.metrics.prompt_tokens,
+            max_tokens=max_tokens
         )
         
         try:
@@ -487,33 +488,100 @@ class LLMResponder(BaseResponder):
         # The record exists before the first visible chunk is yielded.
         messages = self.message_builder(plan, context)
         metrics = MetricsTracker(record)
-        metrics.add_model_call()
-
-        trace = self.model_selector.begin_call(
-            response_id=record.response_id,
-            resolved=resolved_model,
-            purpose=str(record.model_resolution.get("purpose", "outer_response")),
-            prompt_tokens=record.metrics.prompt_tokens,
-        )
 
         def chunks() -> Iterator[str]:
             emitted: list[str] = []
-            try:
-                for chunk in resolved_model.adapter.stream_response(messages, max_tokens=max_tokens):
-                    if chunk:
+            active = resolved_model
+            attempts = 0
+
+            while True:
+                attempts += 1
+                trace = self.model_selector.begin_call(
+                    response_id=record.response_id,
+                    resolved=active,
+                    purpose=str(record.model_resolution.get("purpose", "outer_response")),
+                    prompt_tokens=record.metrics.prompt_tokens,
+                    max_tokens=max_tokens
+                )
+                metrics.add_model_call()
+
+                try:
+                    for chunk in active.adapter.stream_response(
+                            messages,
+                            max_tokens=max_tokens,
+                    ):
+                        if not chunk:
+                            continue
+
                         if not record.visible_output_started:
                             metrics.mark_visible_output_started()
+
                         emitted.append(chunk)
                         yield chunk
 
-                self._finish_record(record, text="".join(emitted))
-            except Exception as exc:
-                self._finish_record(record, error=exc)
-                # Planner must persist `record`; it must not retry if output began.
-                raise ResponderExecutionError("Model stream failed.", record) from exc
+                    self.model_selector.finish_call(
+                        trace,
+                        completion_tokens=self._estimate_tokens("".join(emitted)),
+                    )
+                    self._finish_record(record, text="".join(emitted))
+                    return
 
+                except Exception as exc:
+                    self.model_selector.finish_call(
+                        trace,
+                        completion_tokens=None,
+                        error=exc,
+                    )
+
+                    # Never silently change model after user-visible text.
+                    if record.visible_output_started or attempts >= 2:
+                        self._finish_record(record, error=exc)
+                        raise ResponderExecutionError(
+                            "Model stream failed.", record
+                        ) from exc
+
+                    # One pre-visible retry with a distinct model.
+                    failed_id = active.model_id
+                    active = self._fallback_model(
+                        plan=plan,
+                        context=context,
+                        max_tokens=max_tokens,
+                        failed_model_id=failed_id,
+                    )
+
+                    record.model_id = active.model_id
+                    record.model_version = active.version
+                    record.model_resolution = {
+                        **dict(record.model_resolution),
+                        "retry_after_model_failure": {
+                            "failed_model_id": failed_id,
+                            "error": f"{type(exc).__name__}: {exc}",
+                            "replacement_model_id": active.model_id,
+                            "replacement_model_version": active.version,
+                        },
+                    }
+            
         return StreamResponse(id=record.response_id, chunks=chunks(), model=plan.model_id)
 
+    def _fallback_model(
+            self,
+            *,
+            plan: PlanSpec,
+            context: PlannerContext,
+            max_tokens: int | None,
+            failed_model_id: str,
+    ):
+        request = dict(plan.metadata.get("model_request", {}))
+        purpose = request.pop("purpose", f"plan:{plan.plan_id}@{plan.version}")
+        request.pop("evidence_key", None)
+
+        return self.model_selector.resolve(
+            messages=context.metadata["messages"],
+            max_tokens=max_tokens,
+            purpose=purpose,
+            exclude_model_ids=(failed_model_id,),
+            **request,
+        )
 
 class ToolUseResponder(LLMResponder):
     """
@@ -888,6 +956,7 @@ class JavaScriptPlanningResponder(LLMResponder):
             resolved=resolved,
             purpose="javascript_synthesis",
             prompt_tokens=self._estimate_tokens(synthesis_messages),
+            max_tokens=max_tokens
         )
 
         try:

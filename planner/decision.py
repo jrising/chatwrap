@@ -45,6 +45,9 @@ def _cue_bonus(plan: PlanSpec, features: set[str]) -> float:
         return bonus
 
     if mode == "web_rag_js":
+        if not {"freshness", "grounding_requested"} & features:
+            return -2.0
+
         bonus = 0.0
         if "grounding_requested" in features:
             bonus += 0.45

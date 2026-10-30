@@ -81,7 +81,7 @@ def main() -> None:
         default=".cache/models.dev/models.json",
         help="Path for models.dev cache.",
     )
-    parser.add_argument("--top", type=int, default=20)
+    parser.add_argument("--top", type=int, default=200)
     args = parser.parse_args()
 
     messages = load_messages(args)

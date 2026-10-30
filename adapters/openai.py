@@ -208,6 +208,15 @@ class OpenAIAdapter:
     # Legacy name retained for callers using adapter.cost(...).
     cost = estimate_cost
 
+    def modelselect_request_metadata(self) -> dict[str, Any]:
+        """Stable request settings that can affect observed performance."""
+        return {
+            "provider_model_name": self.provider_model_name,
+            "temperature": self.temperature,
+            "verbosity": self.verbosity,
+            "default_max_tokens": self.default_max_tokens,
+        }
+
     def modelselect_overrides(self, *, model_id, catalog_row):
         name = model_id.lower()
 

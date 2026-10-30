@@ -15,7 +15,12 @@ def register_default_response_plans(registry: Registry) -> None:
                 "estimated_cost_usd": 0.03,
                 "estimated_latency_s": 9.0,
                 "model_request": {
-                    "min_quality": 0.70,
+                    "min_quality": 0.82,
+                    "selection_profile": "quality_first",
+                    "quality_weight": 4.0,
+                    "cost_weight": 0.35,
+                    "latency_weight": 0.03,
+                    "benchmark_prior_weight": 20.0,
                     "required_capabilities": ["javascript_planning"],
                 },
             },
@@ -30,7 +35,12 @@ def register_default_response_plans(registry: Registry) -> None:
             metadata={
                 "execution_mode": "parallel_direct_web_js",
                 "model_request": {
-                    "min_quality": 0.70,
+                    "min_quality": 0.82,
+                    "selection_profile": "quality_first",
+                    "quality_weight": 4.0,
+                    "cost_weight": 0.35,
+                    "latency_weight": 0.03,
+                    "benchmark_prior_weight": 20.0,
                     "required_capabilities": ["javascript_planning"],
                     "purpose": "parallel_direct_web",
                 },
@@ -46,7 +56,12 @@ def register_default_response_plans(registry: Registry) -> None:
             metadata={
                 "execution_mode": "javascript_planning",
                 "model_request": {
-                    "min_quality": 0.70,
+                    "min_quality": 0.82,
+                    "selection_profile": "quality_first",
+                    "quality_weight": 4.0,
+                    "cost_weight": 0.35,
+                    "latency_weight": 0.03,
+                    "benchmark_prior_weight": 20.0,
                     "required_capabilities": ["javascript_planning"],
                     "purpose": "javascript_planning",
                 },

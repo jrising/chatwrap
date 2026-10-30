@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import math, random, time, uuid, hashlib
 from dataclasses import dataclass
+from collections import defaultdict
 from typing import Any, Mapping, Sequence
 
 from .types import (
@@ -22,6 +23,35 @@ class _ScoredCandidate:
 class ModelSelector:
     """Select one concrete registered model for a single invocation."""
 
+    _TASK_METRICS = {
+        "coding": ("SWE-Bench Pro", "Terminal-Bench", "DeepSWE"),
+        "research": ("BrowseComp", "GPQA Diamond", "Artificial Analysis Intelligence Index"),
+        "analysis": ("GPQA Diamond", "FrontierMath", "Artificial Analysis Intelligence Index"),
+        "default": ("Artificial Analysis Intelligence Index", "GPQA Diamond", "BrowseComp"),
+    }
+
+    _TASK_AA_METRICS = {
+        "default": (
+            "artificial_analysis_intelligence_index",
+            "artificial_analysis_strategy_and_ops_index",
+            "artificial_analysis_engineering_index",
+        ),
+        "analysis": (
+            "artificial_analysis_intelligence_index",
+            "artificial_analysis_strategy_and_ops_index",
+            "artificial_analysis_economics_index",
+            "artificial_analysis_finance_and_accounting_index",
+        ),
+        "research": (
+            "artificial_analysis_intelligence_index",
+            "artificial_analysis_strategy_and_ops_index",
+        ),
+        "coding": (
+            "artificial_analysis_coding_index",
+            "artificial_analysis_engineering_index",
+        ),
+    }
+    
     def __init__(
             self,
             *,
@@ -32,13 +62,14 @@ class ModelSelector:
             value_of_time_usd_per_hour: float = 10.0,
             risk_aversion: float = 1.0,
             probability_draws: int = 64,
-            wrong_answer_penalty_seconds: float = 30.0,
+            wrong_answer_penalty_seconds: float = 600.0,
             unknown_input_cost_per_million_tokens: float = 25.0,
             unknown_output_cost_per_million_tokens: float = 100.0,
             missing_cost_penalty_usd: float = 0.5,
             adapter_cost_penalty_usd: float = 0.3,
             missing_latency_penalty_usd: float = 0.01,
             missing_quality_penalty_usd: float = 0.03,
+            ambiguous_aa_metrics_penalty_usd: float = 0.05,
     ) -> None:
         self.inventory = inventory
         self.evidence_store = evidence_store
@@ -54,6 +85,7 @@ class ModelSelector:
         self.adapter_cost_penalty_usd = adapter_cost_penalty_usd
         self.missing_latency_penalty_usd = missing_latency_penalty_usd
         self.missing_quality_penalty_usd = missing_quality_penalty_usd
+        self.ambiguous_aa_metrics_penalty_usd = ambiguous_aa_metrics_penalty_usd
     
     def _posterior_beta(
             self,
@@ -89,9 +121,12 @@ class ModelSelector:
             estimated_cost: float | None,
             estimated_latency: float | None,
             information_penalty_usd: float = 0.0,
+            quality_weight: float = 1.0,
+            cost_weight: float = 1.0,
+            latency_weight: float = 1.0,
     ) -> tuple[float, dict[str, float]]:
-        cost = float(estimated_cost or 0.0)
-        latency = float(estimated_latency or 0.0)
+        cost = cost_weight * float(estimated_cost or 0.0)
+        latency = latency_weight * float(estimated_latency or 0.0)
         
         time_cost = (
             self.value_of_time_usd_per_hour
@@ -103,7 +138,7 @@ class ModelSelector:
             self.value_of_time_usd_per_hour
             * self.wrong_answer_penalty_seconds
             / 3600.0
-        )
+        ) * quality_weight
 
         single_attempt_loss = cost + time_cost + information_penalty_usd
 
@@ -187,6 +222,13 @@ class ModelSelector:
             allow_fallback: bool = True,
             purpose: str = "default",
             thompson_sampling: bool = False,
+            selection_profile: str = "balanced",
+            quality_weight: float = 1.0,
+            cost_weight: float = 1.0,
+            latency_weight: float = 1.0,
+            benchmark_prior_weight: float = 20.0,
+            evidence_key: str | None = None,
+            benchmark_profile: str = "default"
     ) -> ResolvedModel:
         explanation = self.explain(
             messages=messages,
@@ -200,6 +242,13 @@ class ModelSelector:
             allow_fallback=allow_fallback,
             purpose=purpose,
             thompson_sampling=thompson_sampling,
+            selection_profile=selection_profile,
+            quality_weight=quality_weight,
+            cost_weight=cost_weight,
+            latency_weight=latency_weight,
+            benchmark_prior_weight=benchmark_prior_weight,
+            evidence_key=evidence_key,
+            benchmark_profile=benchmark_profile
         )
         return explanation.selected
 
@@ -217,6 +266,13 @@ class ModelSelector:
             allow_fallback: bool = True,
             purpose: str = "default",
             thompson_sampling: bool = False,
+            selection_profile: str = "balanced",
+            quality_weight: float = 1.0,
+            cost_weight: float = 1.0,
+            latency_weight: float = 1.0,
+            benchmark_prior_weight: float = 20.0,
+            evidence_key: str | None = None,
+            benchmark_profile: str = "default"
     ) -> SelectionExplanation:
         try:
             return self._explain_once(
@@ -231,6 +287,13 @@ class ModelSelector:
                 purpose=purpose,
                 thompson_sampling=thompson_sampling,
                 fallback_from=None,
+                selection_profile=selection_profile,
+                quality_weight=quality_weight,
+                cost_weight=cost_weight,
+                latency_weight=latency_weight,
+                benchmark_prior_weight=benchmark_prior_weight,
+                evidence_key=evidence_key,
+                benchmark_profile=benchmark_profile
             )
         except RuntimeError:
             if model_id is None or not allow_fallback:
@@ -251,6 +314,13 @@ class ModelSelector:
                     "model_id": model_id,
                     "model_version": model_version,
                 },
+                selection_profile=selection_profile,
+                quality_weight=quality_weight,
+                cost_weight=cost_weight,
+                latency_weight=latency_weight,
+                benchmark_prior_weight=benchmark_prior_weight,
+                evidence_key=evidence_key,
+                benchmark_profile=benchmark_profile
             )
 
     def _explain_once(
@@ -267,6 +337,13 @@ class ModelSelector:
             purpose: str,
             thompson_sampling: bool,
             fallback_from: Mapping[str, Any] | None,
+            selection_profile: str = "balanced",
+            quality_weight: float = 1.0,
+            cost_weight: float = 1.0,
+            latency_weight: float = 1.0,
+            benchmark_prior_weight: float = 20.0,
+            evidence_key: str | None = None,
+            benchmark_profile: str = "default"
     ) -> SelectionExplanation:
         scored = self._score_candidates(
             messages=messages,
@@ -279,6 +356,12 @@ class ModelSelector:
             required_capabilities=required_capabilities,
             purpose=purpose,
             thompson_sampling=thompson_sampling,
+            selection_profile=selection_profile,
+            quality_weight=quality_weight,
+            cost_weight=cost_weight,
+            latency_weight=latency_weight,
+            evidence_key=evidence_key,
+            benchmark_profile=benchmark_profile
         )
 
         allowed = [
@@ -403,19 +486,35 @@ class ModelSelector:
         return None, None
 
     def begin_call(
-            self, *, response_id: str, resolved: ResolvedModel, purpose: str,
+            self, *, response_id: str,
+            resolved: ResolvedModel, purpose: str,
             prompt_tokens: int | None,
+            max_tokens: int | None = None,
+            evidence_key: str | None = None
     ) -> ModelCallTrace:
+        completion_tokens = (
+            max_tokens
+            if max_tokens is not None
+            else int(getattr(resolved.adapter, "default_max_tokens", 512))
+        )
+
         trace = ModelCallTrace(
             id=str(uuid.uuid4()),
             response_id=response_id,
             model_id=resolved.model_id,
             model_version=resolved.version,
-            purpose=purpose,
+            purpose=evidence_key or purpose,
             started_at=time.time(),
             status="running",
             prompt_tokens=prompt_tokens,
             estimated_cost_usd=resolved.estimated_cost_usd,
+            metadata={
+                "request_fingerprint": self._request_fingerprint(
+                    resolved.adapter,
+                    prompt_tokens=prompt_tokens,
+                    completion_tokens=completion_tokens,
+                ),
+            },
         )
         self.evidence_store.save_model_call_trace(trace)
         return trace
@@ -445,16 +544,38 @@ class ModelSelector:
         required_capabilities: Sequence[str] = (),
         purpose: str = "default",
         thompson_sampling: bool = False,
+            selection_profile: str = "balanced",
+            quality_weight: float = 1.0,
+            cost_weight: float = 1.0,
+            latency_weight: float = 1.0,
+            evidence_key: str | None = None,
+            benchmark_profile: str = "default"
     ) -> list[_ScoredCandidate]:
+        if selection_profile == "quality_first":
+            quality_weight = max(quality_weight, 3.0)
+            cost_weight = min(cost_weight, 0.5)
+            latency_weight = min(latency_weight, 0.25)
+    
         prompt_tokens = max(1, len(str(messages)) // 4)
-        completion_tokens = max_tokens or 512
         required = set(required_capabilities)
 
         rng = random.Random(self.thompson_seed)
 
         rows: list[_ScoredCandidate] = []
 
-        for candidate in self.inventory.list_models():
+        candidates = self.inventory.list_models()
+        benchmark_priors = self._benchmark_priors(
+            candidates,
+            benchmark_profile,
+        )
+
+        for candidate in candidates:
+            completion_tokens = (
+                max_tokens
+                if max_tokens is not None
+                else int(getattr(candidate.adapter, "default_max_tokens", 512))
+            )
+            
             components: dict[str, Any] = {
                 "prompt_tokens": prompt_tokens,
                 "completion_tokens": completion_tokens,
@@ -464,6 +585,27 @@ class ModelSelector:
 
             information_penalty_usd = 0.0
             information_penalty_reasons: list[str] = []
+
+            catalog_prior = candidate.quality_prior
+            benchmark_prior = benchmark_priors.get(
+                (candidate.model_id, candidate.version)
+            )
+
+            if catalog_prior is None and benchmark_prior is None:
+                effective_quality_prior = 0.50
+            elif catalog_prior is None:
+                effective_quality_prior = benchmark_prior
+            elif benchmark_prior is None:
+                # Catalog-derived quality is weaker evidence than matched benchmarks.
+                effective_quality_prior = min(float(catalog_prior), 0.80)
+            else:
+                # Benchmark evidence dominates the catalog heuristic.
+                effective_quality_prior = (
+                    0.10 * float(catalog_prior)
+                    + 0.90 * float(benchmark_prior)
+                )
+
+            effective_quality_prior = min(0.98, max(0.02, effective_quality_prior))
             
             rejection_reason: str | None = None
 
@@ -483,20 +625,58 @@ class ModelSelector:
                 missing = sorted(required - capabilities)
                 if missing:
                     rejection_reason = f"missing_capabilities:{','.join(missing)}"
-                elif min_quality is not None and (candidate.quality_prior or 0.0) < min_quality:
+                elif (
+                        min_quality is not None
+                        and effective_quality_prior < min_quality
+                ):
                     rejection_reason = "below_min_quality"
 
-            traces = self.evidence_store.model_call_traces_for_model(
-                candidate.model_id,
-                candidate.version,
-                purpose,
+            fingerprint = self._selection_fingerprint(
+                candidate.adapter,
+                prompt_tokens=prompt_tokens,
+                max_tokens=max_tokens,
             )
 
-            successes = sum(trace.status == "completed" for trace in traces)
-            failures = sum(trace.status == "failed" for trace in traces)
+            all_traces = self.evidence_store.model_call_traces_for_model(
+                candidate.model_id,
+                candidate.version,
+                evidence_key or purpose,
+            )
 
+            matching_traces = [
+                trace for trace in all_traces
+                if self._same_fingerprint(trace, fingerprint)
+            ]
+
+            traces = matching_traces if len(matching_traces) >= 5 else all_traces
+
+            upvotes = sum(
+                trace.satisfaction_outcome == "up"
+                for trace in traces
+            )
+            downvotes = sum(
+                trace.satisfaction_outcome == "down"
+                for trace in traces
+            )
+            # Provider/runtime failures are negative reliability evidence.
+            execution_failures = sum(trace.status == "failed" for trace in traces)
+
+            successes = upvotes
+            failures = downvotes + execution_failures
+
+            catalog_prior = candidate.quality_prior
+            benchmark_prior = benchmark_priors[(candidate.model_id, candidate.version)]
+
+            if catalog_prior is None:
+                effective_quality_prior = benchmark_prior
+            elif benchmark_prior is None:
+                effective_quality_prior = catalog_prior
+            else:
+                # Catalog quality remains an anchor; benchmark ranking supplies evidence.
+                effective_quality_prior = 0.40 * float(catalog_prior) + 0.60 * benchmark_prior
+            
             alpha, beta, success_probability = self._posterior_beta(
-                quality_prior=candidate.quality_prior,
+                quality_prior=effective_quality_prior,
                 successes=successes,
                 failures=failures,
             )
@@ -504,7 +684,7 @@ class ModelSelector:
             latencies = [
                 trace.latency_s
                 for trace in traces
-                if trace.latency_s is not None
+                if trace.status == "completed" and trace.latency_s is not None
             ]
             if latencies:
                 estimated_latency = sum(latencies) / len(latencies)
@@ -518,6 +698,9 @@ class ModelSelector:
             if latency_source == "default_latency":
                 information_penalty_usd += self.missing_latency_penalty_usd
                 information_penalty_reasons.append("missing_latency")
+            elif candidate.metadata.get("aa_match_kind") == "family":
+                information_penalty_usd += self.ambiguous_aa_metrics_penalty_usd
+                information_penalty_reasons.append("ambiguous_aa_configuration_family")
                 
             baseline_cost, baseline_cost_source = self._estimate_cost(
                 candidate.adapter,
@@ -584,13 +767,22 @@ class ModelSelector:
                     beta=beta,
                     estimated_cost=estimated_cost,
                     estimated_latency=estimated_latency,
-                    information_penalty_usd=information_penalty_usd
+                    information_penalty_usd=information_penalty_usd,
+                    quality_weight=quality_weight,
+                    cost_weight=cost_weight,
+                    latency_weight=latency_weight
                 )
                 score = -risk_adjusted_loss
             else:
                 score = None
 
             components.update({
+                "catalog_quality_prior": catalog_prior,
+                "benchmark_quality_prior": benchmark_prior,
+                "effective_quality_prior": effective_quality_prior,
+                "historical_upvotes": upvotes,
+                "historical_downvotes": downvotes,
+                "historical_execution_failures": execution_failures,
                 "quality_prior": candidate.quality_prior,
                 "posterior_alpha": alpha,
                 "posterior_beta": beta,
@@ -610,6 +802,13 @@ class ModelSelector:
                 "information_penalty_usd": information_penalty_usd,
                 "information_penalty_reasons": information_penalty_reasons,
                 "required_capabilities_effective": sorted(required),
+                "catalog_quality_prior": catalog_prior,
+                "benchmark_quality_prior": benchmark_prior,
+                "effective_quality_prior": effective_quality_prior,
+                "benchmark_profile": benchmark_profile,
+                "aa_match_kind": candidate.metadata.get("aa_match_kind"),
+                "aa_match_confidence": candidate.metadata.get("aa_match_confidence"),
+                "aa_source_slugs": candidate.metadata.get("aa_source_slugs"),
                 **loss_components,
                 "score": score,
             })
@@ -653,3 +852,131 @@ class ModelSelector:
             return float(e2e), "artificial_analysis_e2e"
 
         return 5.0, "default_latency"
+
+    def _benchmark_values(
+            self,
+            candidate: ModelCandidate,
+            profile: str,
+    ) -> dict[str, float]:
+        metadata = candidate.metadata
+        wanted = set(self._TASK_METRICS.get(profile, self._TASK_METRICS["default"]))
+        values: dict[str, float] = {}
+
+        for benchmark in metadata.get("benchmarks", ()):
+            if not isinstance(benchmark, Mapping):
+                continue
+            name, score = benchmark.get("name"), benchmark.get("score")
+            if name in wanted and isinstance(score, (int, float)):
+                values[str(name)] = float(score)
+
+        # Preserve AA's domain-specific scores as comparable named measures.
+        evaluations = metadata.get("evaluations", {})
+        if isinstance(evaluations, Mapping):
+            wanted_aa = self._TASK_AA_METRICS.get(
+                profile,
+                self._TASK_AA_METRICS["default"],
+            )
+            for name in wanted_aa:
+                score = evaluations.get(name)
+                if isinstance(score, (int, float)):
+                    values[f"aa:{name}"] = float(score)
+
+        return values
+
+    def _benchmark_priors(
+            self,
+            candidates: Sequence[ModelCandidate],
+            profile: str,
+    ) -> dict[tuple[str, str], float | None]:
+        """Rank models only against others currently in the inventory.
+
+        Per-metric rank avoids incorrectly comparing, e.g., GPQA percentages
+        directly to an Artificial Analysis domain index.
+        """
+        values = {
+            (c.model_id, c.version): self._benchmark_values(c, profile)
+            for c in candidates
+        }
+        all_metric_values: dict[str, list[float]] = defaultdict(list)
+
+        for candidate_values in values.values():
+            for metric, value in candidate_values.items():
+                all_metric_values[metric].append(value)
+
+        result: dict[tuple[str, str], float | None] = {}
+        for key, candidate_values in values.items():
+            ranks: list[float] = []
+            for metric, value in candidate_values.items():
+                population = sorted(all_metric_values[metric])
+                if len(population) < 2:
+                    continue
+
+                # Smoothed empirical percentile; never gives absolute 0 or 1.
+                below_or_equal = sum(x <= value for x in population)
+                ranks.append((below_or_equal + 1) / (len(population) + 2))
+
+            result[key] = (
+                sum(sorted(ranks, reverse=True)[:3]) / min(3, len(ranks))
+                if ranks else None
+            )
+
+
+        return result
+
+    @staticmethod
+    def _token_bucket(tokens: int | None) -> str:
+        if tokens is None or tokens <= 0:
+            return "unknown"
+        return str(2 ** (tokens.bit_length() - 1))
+
+    def _request_fingerprint(
+            self,
+            adapter: Any,
+            *,
+            prompt_tokens: int | None,
+            completion_tokens: int | None,
+    ) -> dict[str, Any]:
+        base = {}
+        if hasattr(adapter, "modelselect_request_metadata"):
+            base = dict(adapter.modelselect_request_metadata())
+
+        return {
+            **base,
+            "prompt_token_bucket": self._token_bucket(prompt_tokens),
+            "completion_token_bucket": self._token_bucket(completion_tokens),
+        }
+    
+    def _selection_fingerprint(
+            self,
+            adapter: Any,
+            *,
+            prompt_tokens: int,
+            max_tokens: int | None,
+    ) -> dict[str, Any]:
+        request_settings = {}
+        if hasattr(adapter, "modelselect_request_metadata"):
+            request_settings = dict(adapter.modelselect_request_metadata())
+
+        expected_output_cap = (
+            max_tokens
+            if max_tokens is not None
+            else int(getattr(adapter, "default_max_tokens", 512))
+        )
+
+        return {
+            **request_settings,
+            "prompt_token_bucket": self._token_bucket(prompt_tokens),
+            "output_cap_bucket": self._token_bucket(expected_output_cap),
+        }
+
+
+    @staticmethod
+    def _same_fingerprint(
+            trace: ModelCallTrace,
+            expected: Mapping[str, Any],
+    ) -> bool:
+        actual = trace.metadata.get("request_fingerprint", {})
+        return (
+            isinstance(actual, Mapping)
+            and all(actual.get(key) == value for key, value in expected.items())
+        )

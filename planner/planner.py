@@ -469,21 +469,49 @@ class Planner:
             context: PlannerContext,
             max_tokens: int | None,
     ) -> ResolvedModel:
+        # Start with the plan's declared model-routing constraints.
         request = dict(plan.metadata.get("model_request", {}))
 
+        # Caller/context policy supplies defaults; explicit plan constraints win.
+        context_policy = context.metadata.get("model_policy", {})
+        if context_policy is not None and not isinstance(context_policy, Mapping):
+            raise TypeError("context.metadata['model_policy'] must be a mapping.")
+
+        request = {
+            **dict(context_policy or {}),
+            **request,
+        }
+   
         # Fixed model plans constrain the router; generic plans do not.
         if plan.model_id is not None:
             request.setdefault("model_id", plan.model_id)
         if plan.model_version is not None:
             request.setdefault("model_version", plan.model_version)
 
+        purpose = (
+            request.pop("purpose", None)
+            or f"plan:{plan.plan_id}@{plan.version}"
+        )
+
+        evidence_key = request.pop(
+            "evidence_key",
+            (
+                f"{context.task_class or 'general'}:"
+                f"{request.get('selection_profile', 'balanced')}"
+            ),
+        )
+
+        benchmark_profile = request.pop(
+            "benchmark_profile",
+            context.task_class or "default",
+        )
+
         return self.model_selector.resolve(
             messages=context.metadata["messages"],
             max_tokens=max_tokens,
-            purpose=(
-                request.pop("purpose", None)
-                or f"plan:{plan.plan_id}@{plan.version}"
-            ),
+            purpose=purpose,
+            evidence_key=evidence_key,
+            benchmark_profile=benchmark_profile,
             **request,
         )
 

@@ -34,9 +34,9 @@ from .types import PlanSpec, PlannerContext, ResponseRecord
 
 DEFAULT_WEIGHTS: Mapping[str, float] = {
     "satisfaction": 1.0,
-    "quality_prior": 0.5,
-    "cost": 100.0,
-    "latency": 0.1,
+    "quality_prior": 1.5,
+    "cost": 30.0,
+    "latency": 0.03,
     "risk": 1.0,
     "exploration": 0.05,
 }

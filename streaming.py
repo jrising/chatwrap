@@ -65,12 +65,18 @@ def stream_events(input_text, past_messages, log_filename, history_text="",
                 user_id_for_memory=user_id,
                 history_list_raw_data=history_text,
                 current_timestamp=time.time(),
-                metadata={"progress_sink": progress_sink}
+                metadata={
+                    "progress_sink": progress_sink,
+                    "model_policy": {
+                        "selection_profile": "quality_first",
+                        "min_quality": 0.84,
+                    }
+                }
             )
 
             response_stream = planner.stream_response(
                 messages,
-                max_tokens=3000 if len(messages) < 4 else 2500,
+                max_tokens=10000,
                 context=planner_context,
             )
 

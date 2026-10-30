@@ -63,6 +63,7 @@ class GoogleAdapter:
 
     client: Any
     provider_model_name: str
+    api_mode: str = "generate_content"
     temperature: float | None = None
     default_max_tokens: int = 4096
 
@@ -78,7 +79,8 @@ class GoogleAdapter:
     token_in_count: int = field(default=0, init=False)
     token_out_count: int = field(default=0, init=False)
     _lock: threading.Lock = field(default_factory=threading.Lock, init=False)
-
+    _compatible_with_generate_content: bool = field(default=True, init=False)
+    
     @classmethod
     def from_env(cls, provider_model_name: str, **kwargs: Any) -> "GoogleAdapter":
         """Construct an adapter using GEMINI_API_KEY."""
@@ -206,11 +208,15 @@ class GoogleAdapter:
         self._record_input(messages)
         contents, config = self._config(messages, max_tokens)
 
-        response = self.client.models.generate_content(
-            model=self.provider_model_name,
-            contents=contents,
-            config=config,
-        )
+        try:
+            response = self.client.models.generate_content(
+                model=self.provider_model_name,
+                contents=contents,
+                config=config,
+            )
+        except Exception as exc:
+            self._handle_provider_error(exc)
+            raise
 
         self._record_output(self._output_tokens_from_usage(response))
         return self._response_text(response)
@@ -233,18 +239,22 @@ class GoogleAdapter:
         fallback_chunk_count = 0
         reported_output_tokens: int | None = None
 
-        for chunk in stream:
-            tokens = self._output_tokens_from_usage(chunk)
-            if tokens is not None:
-                reported_output_tokens = tokens
+        try:
+            for chunk in stream:
+                tokens = self._output_tokens_from_usage(chunk)
+                if tokens is not None:
+                    reported_output_tokens = tokens
 
-            text = getattr(chunk, "text", None)
-            if not isinstance(text, str):
-                text = self._response_text(chunk)
+                text = getattr(chunk, "text", None)
+                if not isinstance(text, str):
+                    text = self._response_text(chunk)
 
-            if text:
-                fallback_chunk_count += 1
-                yield text
+                if text:
+                    fallback_chunk_count += 1
+                    yield text
+        except Exception as exc:
+            self._handle_provider_error(exc)
+            raise
 
         self._record_output(
             reported_output_tokens
@@ -268,9 +278,11 @@ class GoogleAdapter:
         return self._response_text(response)
 
     def allowed(self, tokens: int) -> bool:
-        """Optional local Gemini quota guard."""
+        """Return whether this model is executable by this adapter."""
         return (
-            (self.rpm is None or self.rpm.allowed())
+            self.api_mode == "generate_content"
+            and self._compatible_with_generate_content
+            and (self.rpm is None or self.rpm.allowed())
             and (self.tpm is None or self.tpm.allowed(tokens))
             and (self.rpd is None or self.rpd.allowed())
         )
@@ -291,6 +303,20 @@ class GoogleAdapter:
     def modelselect_overrides(self, *, model_id, catalog_row):
         name = model_id.lower()
 
+        if "omni" in name and "preview" in name:
+            return ModelMetadataOverrides(
+                disabled=True,
+                remove_capabilities=("general_chat", "javascript_planning"),
+                metadata={
+                    "modelselect_specialization": "interactions_api_only",
+                    "disabled_reason": (
+                        "This application currently implements Gemini "
+                        "generate_content, not the Interactions API."
+                    ),
+                },
+                quality_multiplier=0.0,
+            )
+        
         if "embedding" in name:
             return ModelMetadataOverrides(
                 add_capabilities=("embedding",),
@@ -330,3 +356,17 @@ class GoogleAdapter:
                 return ModelMetadataOverrides(quality_multiplier=multiplier)
 
         return ModelMetadataOverrides()
+
+    @staticmethod
+    def _is_unsupported_generate_content_error(exc: Exception) -> bool:
+        text = str(exc).lower()
+        return (
+            "only supports interactions api" in text
+            or "requires interactions api" in text
+            or "does not support generate_content" in text
+        )
+
+    def _handle_provider_error(self, exc: Exception) -> None:
+        if self._is_unsupported_generate_content_error(exc):
+            self._compatible_with_generate_content = False
+            
