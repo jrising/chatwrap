@@ -1,4 +1,4 @@
-I have started a plan to build an abstraction around model and tool selection in my AI system. Here is the current code:
+I have built an abstraction around model and tool selection in my AI system. Here is the current code:
 
 =====
 
