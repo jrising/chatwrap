@@ -102,6 +102,8 @@ def retrieve_memory_context(invocation: ToolInvocation) -> ToolResult:
     return ToolResult(
         artifacts=[
             Artifact(
+                id=str(uuid.uuid4()),
+                conversation_id=invocation.conversation_id,
                 kind="memory_context",
                 content=text,
                 trusted=False,

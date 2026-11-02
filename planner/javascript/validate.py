@@ -1,17 +1,43 @@
 from __future__ import annotations
-import re
+
+from pathlib import Path
+import shutil
+import subprocess
 
 MAX_SOURCE_CHARS = 20_000
-FORBIDDEN = re.compile(
-    r"\b(import|export|require|eval|Function|WebAssembly|"
-    r"process|globalThis|Deno|Bun|"
-    r"setTimeout|setInterval|while|do)\b"
-)
+VALIDATOR = Path(__file__).with_name("validate_plan.js")
 
-def validate(source: str) -> None:
+
+def validate(source: str, *, deno_path: str = "deno") -> None:
+    if not isinstance(source, str):
+        raise TypeError("Plan source must be a string.")
+
     if len(source) > MAX_SOURCE_CHARS:
         raise ValueError("Plan source is too large.")
-    if not re.search(r"async\s+function\s+main\s*\(\s*input\s*\)", source):
-        raise ValueError("Plan must define async function main(input).")
-    if FORBIDDEN.search(source):
-        raise ValueError("Plan contains a forbidden capability.")
+
+    executable = shutil.which(deno_path)
+    if executable is None:
+        raise RuntimeError(f"Deno executable {deno_path!r} was not found.")
+
+    try:
+        result = subprocess.run(
+            [
+                executable,
+                "run",
+                "--quiet",
+                "--no-prompt",
+                str(VALIDATOR),
+            ],
+            input=source,
+            text=True,
+            encoding="utf-8",
+            capture_output=True,
+            timeout=10,
+            check=False,
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise ValueError("Plan validation timed out.") from exc
+
+    if result.returncode != 0:
+        detail = result.stderr.strip()[:2_000]
+        raise ValueError(detail or "Plan validation failed.")

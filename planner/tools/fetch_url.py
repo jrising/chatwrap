@@ -103,6 +103,7 @@ def fetch_url(invocation: ToolInvocation) -> ToolResult:
                 )
                 artifact = Artifact(
                     id=str(uuid.uuid4()),
+                    conversation_id=invocation.conversation_id,
                     kind="fetched_url",
                     content={
                         "url": str(response.url),

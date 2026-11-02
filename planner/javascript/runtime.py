@@ -15,7 +15,7 @@ from typing import Any, Iterator, Callable, Sequence
 
 from ..persistence import PlannerRepository
 from ..registry import Registry
-from ..types import JavaScriptPlan, ExecutionRun, PlannerContext, ToolInvocation, ToolResult, ToolCallTrace
+from ..types import JavaScriptPlan, ExecutionRun, PlannerContext, ToolInvocation, ToolResult, ToolCallTrace, ToolServices
 from .validate import validate
 from .api import javascript_tools
 
@@ -185,12 +185,14 @@ class JavaScriptRuntime:
             deno_path: str = "deno",
             max_host_concurrency: int = 6,
             worker_command: Sequence[str] | None = None,
+            tool_services_factory: Callable[[], ToolServices] | None = None
     ) -> None:
         self.registry = registry
         self.repository = repository
         self.tool_executor = tool_executor or RegistryToolExecutor(
             registry,
             artifact_sink=repository.save_artifact,
+            services_factory=tool_services_factory,
         )
         self.deno_path = deno_path
         self.max_host_concurrency = max_host_concurrency
@@ -220,7 +222,7 @@ class JavaScriptRuntime:
             *,
             execution: JavaScriptExecutionContext,
     ) -> Any:
-        validate(plan.source)
+        validate(plan.source, deno_path=self.deno_path)
 
         run = self.repository.get_execution_run(execution.run_id)
         if run is None:
@@ -413,13 +415,15 @@ class JavaScriptExecutionContext:
 
 class RegistryToolExecutor:
     def __init__(
-        self,
-        registry: Registry,
-        *,
-        artifact_sink=None,
+            self,
+            registry: Registry,
+            *,
+            artifact_sink=None,
+            services_factory: Callable[[], ToolServices] | None = None,
     ) -> None:
         self.registry = registry
         self.artifact_sink = artifact_sink
+        self.services_factory = services_factory
 
     def execute(
         self,
@@ -470,6 +474,11 @@ class RegistryToolExecutor:
                 "response_id": execution.response_id,
                 "javascript_tool_name": js_name,
             },
+            services=(
+                self.services_factory()
+                if self.services_factory is not None
+                else None
+            )
         )
         
         try:

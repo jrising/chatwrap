@@ -112,8 +112,9 @@ class OpenAIAdapter:
         *,
         stream: bool,
     ) -> dict[str, Any]:
+        print("ACTUALLY CALLING: " + self.provider_model_name.split('@', 1)[0].strip("'"))
         kwargs: dict[str, Any] = {
-            "model": self.provider_model_name,
+            "model": self.provider_model_name.split('@', 1)[0].strip("'"),
             "messages": self.fillin_training_end(messages),
             "stream": stream,
             "temperature": self.temperature,

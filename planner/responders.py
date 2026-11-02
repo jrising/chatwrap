@@ -395,22 +395,6 @@ class BaseResponder:
             metrics.set_completion_tokens(BaseResponder._estimate_tokens(text or ""))
             metrics.complete(visible_text=text or "")
         
-    @staticmethod
-    def _estimated_model_cost(
-        registry: "Registry",
-        plan: PlanSpec,
-        record: ResponseRecord,
-    ) -> float | None:
-        if plan.model_id is None:
-            return None
-
-        model = registry.get_model_spec(plan.model_id, plan.model_version)
-        if model.cost_per_million_tokens is None:
-            return None
-
-        total = (record.metrics.prompt_tokens or 0) + (record.metrics.completion_tokens or 0)
-        return total * model.cost_per_million_tokens / 1_000_000
-
 
 class LLMResponder(BaseResponder):
     """Direct execution through a registered model adapter."""
@@ -461,7 +445,12 @@ class LLMResponder(BaseResponder):
             )
 
             self._finish_record(record, text=text)
-            metrics.add_estimated_cost(self._estimated_model_cost(registry, plan, record))
+            metrics.add_estimated_cost(
+                resolved_model.adapter.estimate_cost(
+                    record.metrics.prompt_tokens or 0,
+                    record.metrics.completion_tokens or 0,
+                )
+            )
             return Response(id=record.response_id, text=text,
                             model=resolved_model.model_id, research_plan=research_plan)
         except Exception as exc:
@@ -524,6 +513,12 @@ class LLMResponder(BaseResponder):
                         completion_tokens=self._estimate_tokens("".join(emitted)),
                     )
                     self._finish_record(record, text="".join(emitted))
+                    metrics.add_estimated_cost(
+                        resolved_model.adapter.estimate_cost(
+                            record.metrics.prompt_tokens or 0,
+                            record.metrics.completion_tokens or 0,
+                        )
+                    )
                     return
 
                 except Exception as exc:
@@ -900,7 +895,7 @@ class JavaScriptPlanningResponder(LLMResponder):
                 "error": str(exc),
             }
 
-    def _phase_two_context(self, plan, context, registry, record, max_tokens):
+    def _phase_two_context(self, plan, context, registry, record, max_tokens, resolved_model):
         return context
 
     def chat_response(
@@ -1003,11 +998,9 @@ class JavaScriptPlanningResponder(LLMResponder):
             splitter = PlanStreamSplitter()
             initial_raw = []
 
-            context2 = self._phase_two_context(
-                plan, context, registry, record, max_tokens
-            )
-
             try:
+                context2 = self._phase_two_context(plan, context, registry, record, max_tokens, resolved_model)
+
                 # Phase 1: stream visible preliminary text, withholding ```plan.
                 metrics.add_model_call()
                 for raw_chunk in resolved_model.adapter.stream_response(
@@ -1253,7 +1246,6 @@ class ParallelDirectWebJavaScriptResponder(WebRagJavaScriptResponder):
     """
 
     def _phase_two_context(self, plan, context, registry, record, max_tokens, resolved_model):
-        model = registry.get_model(plan.model_id, plan.model_version)
         direct_messages = self.message_builder(plan, context)
 
         with ThreadPoolExecutor(max_workers=2) as pool:

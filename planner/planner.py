@@ -38,6 +38,7 @@ from .types import (
     StreamResponse,
     ToolConfig,
     ToolSpec,
+    ToolServices
 )
 from .visualization import plan_dict, plan_text_graph
 from .javascript.runtime import JavaScriptRuntime
@@ -122,7 +123,8 @@ class Planner:
         self.selector = selector or ThreeWaySelector()
         self._current_plan: PlanSpec | None = None
         self._current_response_id: str | None = None
-        self.javascript_runtime = JavaScriptRuntime(self.registry, self.repository)
+        self.javascript_runtime = JavaScriptRuntime(self.registry, self.repository,
+                                                    tool_services_factory=self.tool_services)
 
     def request_adapter(self, messages, max_tokens=None, **kwargs) -> ResolvedModel:
         return self.model_selector.resolve(

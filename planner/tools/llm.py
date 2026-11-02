@@ -23,7 +23,13 @@ from .base import Tool
 _ROUTER_KEYS = {
     "model_id", "model_version", "min_quality", "max_latency_s",
     "max_cost_usd", "required_capabilities", "allow_fallback", "purpose",
+    "thompson_sampling", "selection_profile",
+    "quality_weight", "cost_weight", "latency_weight",
+    "benchmark_prior_weight", "evidence_key", "benchmark_profile",
 }
+
+_DIRECT_KEYS = _ROUTER_KEYS | {"max_tokens", "system_instructions"}
+
 _SMART_KEYS = {
     *_ROUTER_KEYS,
     "max_tokens",
@@ -84,9 +90,9 @@ def make_llm_direct_tool() -> Tool:
         if invocation.services is None:
             raise RuntimeError("llm.text requires ToolServices.")
 
-        router = invocation.services.model_router
+        router = invocation.services.model_selector
         
-        settings = _settings(invocation)
+        settings = _settings(invocation, _DIRECT_KEYS)
         messages = _messages(invocation, settings)
         max_tokens = settings.pop("max_tokens", None)
 
@@ -100,7 +106,7 @@ def make_llm_direct_tool() -> Tool:
         provenance = _provenance(
             invocation,
             model_id=resolved.model_id,
-            model_version=resolved.version,
+            version=resolved.version,
         )
 
         artifact = Artifact(
@@ -157,7 +163,7 @@ def make_llm_smart_tool() -> Tool:
         if invocation.services is None:
             raise RuntimeError("llm.smart requires ToolServices.")
 
-        router = invocation.services.model_router
+        router = invocation.services.model_selector
         registry = invocation.services.registry
         repository = invocation.services.repository
         runtime = invocation.services.javascript_runtime
