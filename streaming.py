@@ -47,7 +47,6 @@ def stream_events(input_text, past_messages, log_filename, history_text="",
             nonlocal response
             if line.choices[0].delta.content:
                 token = line.choices[0].delta.content
-                print(token, end="")
                 response += token
                 return token
 
