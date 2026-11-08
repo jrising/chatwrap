@@ -25,7 +25,7 @@ _ROUTER_KEYS = {
     "max_cost_usd", "required_capabilities", "allow_fallback", "purpose",
     "thompson_sampling", "selection_profile",
     "quality_weight", "cost_weight", "latency_weight",
-    "benchmark_prior_weight", "evidence_key", "benchmark_profile",
+    "evidence_key", "benchmark_profile",
 }
 
 _DIRECT_KEYS = _ROUTER_KEYS | {"max_tokens", "system_instructions"}

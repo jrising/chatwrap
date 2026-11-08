@@ -68,7 +68,7 @@ def stream_events(input_text, past_messages, log_filename, history_text="",
                     "progress_sink": progress_sink,
                     "model_policy": {
                         "selection_profile": "quality_first",
-                        "min_quality": 0.84,
+                        "min_quality": 0.7,
                     }
                 }
             )

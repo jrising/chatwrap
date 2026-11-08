@@ -1,0 +1,5 @@
+I have built an abstraction around model selection in my AI system. Here is the current code:
+
+=====
+
+gfind modelselect -name "*.py" -print -exec cat {} \; -printf "\n=====\n"

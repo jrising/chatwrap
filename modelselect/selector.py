@@ -103,6 +103,21 @@ class ModelSelector:
         mean = alpha / (alpha + beta)
         return alpha, beta, mean
 
+    def _thompson_rng(
+            self,
+            *,
+            selection_id: str,
+            model_id: str,
+            version: str,
+            purpose: str,
+    ) -> random.Random:
+        # If thompson_seed is None, selection_id supplies fresh entropy.
+        base = "" if self.thompson_seed is None else str(self.thompson_seed)
+        material = f"{base}:{selection_id}:{model_id}:{version}:{purpose}".encode()
+        seed = int.from_bytes(hashlib.sha256(material).digest()[:8], "big")
+        return random.Random(seed)
+
+    
     def _candidate_rng(self, model_id: str, version: str, purpose: str) -> random.Random:
         base_seed = 0 if self.thompson_seed is None else self.thompson_seed
         material = f"{base_seed}:{model_id}:{version}:{purpose}".encode("utf-8")
@@ -226,7 +241,6 @@ class ModelSelector:
             quality_weight: float = 1.0,
             cost_weight: float = 1.0,
             latency_weight: float = 1.0,
-            benchmark_prior_weight: float = 20.0,
             evidence_key: str | None = None,
             benchmark_profile: str = "default"
     ) -> ResolvedModel:
@@ -246,7 +260,6 @@ class ModelSelector:
             quality_weight=quality_weight,
             cost_weight=cost_weight,
             latency_weight=latency_weight,
-            benchmark_prior_weight=benchmark_prior_weight,
             evidence_key=evidence_key,
             benchmark_profile=benchmark_profile
         )
@@ -270,7 +283,6 @@ class ModelSelector:
             quality_weight: float = 1.0,
             cost_weight: float = 1.0,
             latency_weight: float = 1.0,
-            benchmark_prior_weight: float = 20.0,
             evidence_key: str | None = None,
             benchmark_profile: str = "default"
     ) -> SelectionExplanation:
@@ -291,7 +303,6 @@ class ModelSelector:
                 quality_weight=quality_weight,
                 cost_weight=cost_weight,
                 latency_weight=latency_weight,
-                benchmark_prior_weight=benchmark_prior_weight,
                 evidence_key=evidence_key,
                 benchmark_profile=benchmark_profile
             )
@@ -318,7 +329,6 @@ class ModelSelector:
                 quality_weight=quality_weight,
                 cost_weight=cost_weight,
                 latency_weight=latency_weight,
-                benchmark_prior_weight=benchmark_prior_weight,
                 evidence_key=evidence_key,
                 benchmark_profile=benchmark_profile
             )
@@ -341,7 +351,6 @@ class ModelSelector:
             quality_weight: float = 1.0,
             cost_weight: float = 1.0,
             latency_weight: float = 1.0,
-            benchmark_prior_weight: float = 20.0,
             evidence_key: str | None = None,
             benchmark_profile: str = "default"
     ) -> SelectionExplanation:
@@ -601,8 +610,8 @@ class ModelSelector:
             else:
                 # Benchmark evidence dominates the catalog heuristic.
                 effective_quality_prior = (
-                    0.10 * float(catalog_prior)
-                    + 0.90 * float(benchmark_prior)
+                    0.3 * float(catalog_prior)
+                    + 0.7 * float(benchmark_prior)
                 )
 
             effective_quality_prior = min(0.98, max(0.02, effective_quality_prior))
@@ -666,14 +675,6 @@ class ModelSelector:
 
             catalog_prior = candidate.quality_prior
             benchmark_prior = benchmark_priors[(candidate.model_id, candidate.version)]
-
-            if catalog_prior is None:
-                effective_quality_prior = benchmark_prior
-            elif benchmark_prior is None:
-                effective_quality_prior = catalog_prior
-            else:
-                # Catalog quality remains an anchor; benchmark ranking supplies evidence.
-                effective_quality_prior = 0.40 * float(catalog_prior) + 0.60 * benchmark_prior
             
             alpha, beta, success_probability = self._posterior_beta(
                 quality_prior=effective_quality_prior,
@@ -759,19 +760,47 @@ class ModelSelector:
             loss_components: dict[str, float] = {}
 
             if allowed:
-                risk_adjusted_loss, loss_components = self._risk_adjusted_loss(
-                    model_id=candidate.model_id,
-                    version=candidate.version,
-                    purpose=purpose,
-                    alpha=alpha,
-                    beta=beta,
-                    estimated_cost=estimated_cost,
-                    estimated_latency=estimated_latency,
-                    information_penalty_usd=information_penalty_usd,
-                    quality_weight=quality_weight,
-                    cost_weight=cost_weight,
-                    latency_weight=latency_weight
-                )
+                if thompson_sampling:
+                    rng = self._thompson_rng(
+                        selection_id=selection_id,
+                        model_id=candidate.model_id,
+                        version=candidate.version,
+                        purpose=evidence_key or purpose,
+                    )
+
+                    # One posterior draw per arm / selection decision.
+                    sampled_p = max(0.001, rng.betavariate(alpha, beta))
+
+                    # Expected cumulative loss if retrying until success:
+                    # attempts cost L/p; failures incur penalty (1-p)/p.
+                    sampled_loss = (
+                        single_attempt_loss / sampled_p
+                        + wrong_answer_penalty_usd * (1.0 - sampled_p) / sampled_p
+                    )
+
+                    risk_adjusted_loss = sampled_loss
+                    loss_components = {
+                        "thompson_sampled_success_probability": sampled_p,
+                        "thompson_sampled_loss_usd": sampled_loss,
+                        "single_attempt_cost_usd": cost,
+                        "single_attempt_time_cost_usd": time_cost,
+                        "single_attempt_loss_usd": single_attempt_loss,
+                    }
+                else:
+                    risk_adjusted_loss, loss_components = self._risk_adjusted_loss(
+                        model_id=candidate.model_id,
+                        version=candidate.version,
+                        purpose=purpose,
+                        alpha=alpha,
+                        beta=beta,
+                        estimated_cost=estimated_cost,
+                        estimated_latency=estimated_latency,
+                        information_penalty_usd=information_penalty_usd,
+                        quality_weight=quality_weight,
+                        cost_weight=cost_weight,
+                        latency_weight=latency_weight
+                    )
+                    
                 score = -risk_adjusted_loss
             else:
                 score = None
@@ -804,7 +833,6 @@ class ModelSelector:
                 "required_capabilities_effective": sorted(required),
                 "catalog_quality_prior": catalog_prior,
                 "benchmark_quality_prior": benchmark_prior,
-                "effective_quality_prior": effective_quality_prior,
                 "benchmark_profile": benchmark_profile,
                 "aa_match_kind": candidate.metadata.get("aa_match_kind"),
                 "aa_match_confidence": candidate.metadata.get("aa_match_confidence"),

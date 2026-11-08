@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 import time
+import traceback
 import uuid
 from typing import Any, Callable, Iterator, Mapping, Sequence
 
@@ -508,6 +509,23 @@ class Planner:
             context.task_class or "default",
         )
 
+        try:
+            explanation = self.model_selector.explain(
+                messages=context.metadata["messages"],
+                max_tokens=max_tokens,
+                purpose=purpose,
+                evidence_key=evidence_key,
+                benchmark_profile=benchmark_profile,
+                **request)
+            row = explanation.candidates[0]
+            status = "OK" if row.allowed else f"REJECTED: {row.rejection_reason}"
+            print(f"\n{row.model_id}@{row.version}  [{status}]")
+            print(f"  score: {row.score:.4f}" if row.score is not None else "  score: n/a")
+            for name, value in row.components.items():
+                print(f"  {name}: {value}")
+        except Exception:
+            traceback.print_exc()
+        
         return self.model_selector.resolve(
             messages=context.metadata["messages"],
             max_tokens=max_tokens,
