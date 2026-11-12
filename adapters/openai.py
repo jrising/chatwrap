@@ -60,8 +60,8 @@ class OpenAIAdapter:
     verbosity: str | None = None
 
     # Preserve the old per-million-token pricing default.
-    input_cost_per_million: float = 10.00
-    output_cost_per_million: float = 50.00
+    input_cost_per_million: float = 100.00
+    output_cost_per_million: float = 200.00
 
     token_in_count: int = field(default=0, init=False)
     token_out_count: int = field(default=0, init=False)

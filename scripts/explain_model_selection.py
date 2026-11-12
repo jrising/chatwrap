@@ -67,7 +67,7 @@ def main() -> None:
     parser.add_argument("--purpose", default="default")
     parser.add_argument("--max-tokens", type=int, default=800)
     parser.add_argument("--min-quality", type=float)
-    parser.add_argument("--max-cost-usd", type=float)
+    parser.add_argument("--max-cost-usd", type=float, default=0.1)
     parser.add_argument("--max-latency-s", type=float)
     parser.add_argument(
         "--required-capability",
