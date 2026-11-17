@@ -48,11 +48,6 @@ def javascript_tool_manifest(registry: Registry) -> list[dict[str, Any]]:
         for tool in javascript_tools(registry)
     ]
 
-
-# Compatibility alias for the existing early API name.
-javascript_tool_manifest = javascript_tools
-
-
 def javascript_prompt(registry: Registry, required: bool = False) -> str:
     """Planner instruction describing the bounded JS planning language."""
     manifest = json.dumps(javascript_tool_manifest(registry), ensure_ascii=False, indent=2)

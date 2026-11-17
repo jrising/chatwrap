@@ -898,6 +898,46 @@ class JavaScriptPlanningResponder(LLMResponder):
     def _phase_two_context(self, plan, context, registry, record, max_tokens, resolved_model):
         return context
 
+    def _chat_with_trace(
+        self,
+        *,
+        record: ResponseRecord,
+        resolved_model,
+        messages: Sequence[Mapping[str, Any]],
+        purpose: str,
+        max_tokens: int | None,
+    ) -> str:
+        metrics = MetricsTracker(record)
+        prompt_tokens = self._estimate_tokens(messages)
+
+        trace = self.model_selector.begin_call(
+            response_id=record.response_id,
+            resolved=resolved_model,
+            purpose=purpose,
+            prompt_tokens=prompt_tokens,
+            max_tokens=max_tokens,
+        )
+        metrics.add_model_call()
+
+        try:
+            text = resolved_model.adapter.chat_response(
+                messages,
+                max_tokens=max_tokens,
+            )
+        except Exception as exc:
+            self.model_selector.finish_call(
+                trace,
+                completion_tokens=None,
+                error=exc,
+            )
+            raise
+
+        self.model_selector.finish_call(
+            trace,
+            completion_tokens=self._estimate_tokens(text),
+        )
+        return text
+
     def chat_response(
             self,
             plan: PlanSpec,
@@ -957,8 +997,7 @@ class JavaScriptPlanningResponder(LLMResponder):
         try:
             final_text = resolved.adapter.chat_response(
                 synthesis_messages,
-                max_tokens=max_tokens,
-                resolved_model=resolved_model
+                max_tokens=max_tokens
             )
 
             final_visible, forbidden_plan = extract_plan(final_text)
@@ -1002,28 +1041,68 @@ class JavaScriptPlanningResponder(LLMResponder):
                 context2 = self._phase_two_context(plan, context, registry, record, max_tokens, resolved_model)
 
                 # Phase 1: stream visible preliminary text, withholding ```plan.
+                phase_one_messages = self.message_builder(plan, context2)
+                phase_one_trace = self.model_selector.begin_call(
+                    response_id=record.response_id,
+                    resolved=resolved_model,
+                    purpose="javascript_planning",
+                    prompt_tokens=self._estimate_tokens(phase_one_messages),
+                    max_tokens=max_tokens,
+                )
                 metrics.add_model_call()
-                for raw_chunk in resolved_model.adapter.stream_response(
-                        self.message_builder(plan, context2), max_tokens=max_tokens
-                ):
-                    initial_raw.append(raw_chunk)
-                    for visible in splitter.feed(raw_chunk):
-                        if not visible:
-                            continue
 
-                        if not record.visible_output_started:
-                            metrics.mark_visible_output_started()
+                try:
+                    for raw_chunk in resolved_model.adapter.stream_response(
+                            phase_one_messages, max_tokens=max_tokens
+                    ):
+                        initial_raw.append(raw_chunk)
+                        for visible in splitter.feed(raw_chunk):
+                            if not visible:
+                                continue
 
-                        emitted.append(visible)
-                        yield visible
+                            if not record.visible_output_started:
+                                metrics.mark_visible_output_started()
+
+                            emitted.append(visible)
+                            yield visible
+                except Exception as exc:
+                    self.model_selector.finish_call(
+                        phase_one_trace, completion_tokens=None, error=exc
+                    )
+                    raise
+                else:
+                    self.model_selector.finish_call(
+                        phase_one_trace,
+                        completion_tokens=self._estimate_tokens("".join(initial_raw)),
+                    )
 
                 initial_text, javascript_plan = splitter.finish()
 
                 if not initial_raw:
-                    raise RuntimeError(
-                        "Model stream ended without emitting any chunks. "
-                        f"model={plan.model_id!r}@{plan.model_version!r}"
+                    failed_id = resolved_model.model_id
+                    retry_model = self._fallback_model(
+                        plan=plan,
+                        context=context2,
+                        max_tokens=max_tokens,
+                        failed_model_id=failed_id,
                     )
+
+                    for raw_chunk in retry_model.adapter.stream_response(
+                            self.message_builder(plan, context2), max_tokens=max_tokens
+                    ):
+                        initial_raw.append(raw_chunk)
+                        for visible in splitter.feed(raw_chunk):
+                            if visible:
+                                if not record.visible_output_started:
+                                    metrics.mark_visible_output_started()
+                                emitted.append(visible)
+                                yield visible
+
+                    if not initial_raw:
+                        raise RuntimeError(
+                            f"Both stream attempts produced no chunks: "
+                            f"{failed_id!r}, {retry_model.model_id!r}"
+                        )
 
                 if not initial_text.strip() and javascript_plan is None:
                     raise RuntimeError(
@@ -1066,15 +1145,34 @@ class JavaScriptPlanningResponder(LLMResponder):
                 emitted.append(separator)
                 yield separator
 
+                synthesis_trace = self.model_selector.begin_call(
+                    response_id=record.response_id,
+                    resolved=resolved,
+                    purpose="javascript_synthesis",
+                    prompt_tokens=self._estimate_tokens(synthesis_messages),
+                    max_tokens=max_tokens,
+                )
                 metrics.add_model_call()
                 final_parts = []
-                for chunk in resolved.adapter.stream_response(
-                        synthesis_messages, max_tokens=max_tokens
-                ):
-                    if chunk:
-                        final_parts.append(chunk)
-                        emitted.append(chunk)
-                        yield chunk
+
+                try:
+                    for chunk in resolved.adapter.stream_response(
+                            synthesis_messages, max_tokens=max_tokens
+                    ):
+                        if chunk:
+                            final_parts.append(chunk)
+                            emitted.append(chunk)
+                            yield chunk
+                except Exception as exc:
+                    self.model_selector.finish_call(
+                        synthesis_trace, completion_tokens=None, error=exc
+                    )
+                    raise
+                else:
+                    self.model_selector.finish_call(
+                        synthesis_trace,
+                        completion_tokens=self._estimate_tokens("".join(final_parts)),
+                    )
 
                 raw_final_text = "".join(final_parts)
                 final_text = raw_final_text
@@ -1249,11 +1347,13 @@ class ParallelDirectWebJavaScriptResponder(WebRagJavaScriptResponder):
         direct_messages = self.message_builder(plan, context)
 
         with ThreadPoolExecutor(max_workers=2) as pool:
-            metrics = MetricsTracker(record)
-            metrics.add_model_call()
-
             draft_future = pool.submit(
-                resolved_model.adapter.chat_response, direct_messages, max_tokens
+                self._chat_with_trace,
+                record=record,
+                resolved_model=resolved_model,
+                messages=direct_messages,
+                purpose="parallel_direct_web_private_draft",
+                max_tokens=max_tokens,
             )
             search_future = pool.submit(
                 self._context_with_search, plan, context, registry, record

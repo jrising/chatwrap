@@ -627,7 +627,7 @@ in the visible answer.""",
                                               "parallel_direct_web_js"}:
             effective.insert(first_nonsystem, {
                 "role": "system",
-                "content": javascript_prompt(self.registry, required=True),
+                "content": javascript_prompt(self.registry, required=False),
             })
         if not allow_javascript_plan:
             effective.insert(first_nonsystem, {

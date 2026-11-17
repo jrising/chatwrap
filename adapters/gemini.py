@@ -34,6 +34,19 @@ from google.genai import types
 from .. import budget
 from ..modelselect.types import ModelMetadataOverrides
 
+class EmptyModelResponseError(RuntimeError):
+    pass
+
+def _stream_diagnostics(chunk: Any) -> dict[str, Any]:
+    candidates = getattr(chunk, "candidates", None) or []
+    candidate = candidates[0] if candidates else None
+    return {
+        "candidate_count": len(candidates),
+        "finish_reason": str(getattr(candidate, "finish_reason", None)),
+        "finish_message": getattr(candidate, "finish_message", None),
+        "prompt_feedback": repr(getattr(chunk, "prompt_feedback", None)),
+        "usage_metadata": repr(getattr(chunk, "usage_metadata", None)),
+    }
 
 def _content_to_text(content: Any) -> str:
     """Best-effort conversion from normalized message content to Gemini text."""
@@ -161,25 +174,24 @@ class GoogleAdapter:
 
     @staticmethod
     def _response_text(response: Any) -> str:
-        """Extract text robustly across google-genai response shapes."""
-        text = getattr(response, "text", None)
-        if isinstance(text, str):
-            return text
-
         candidates = getattr(response, "candidates", None) or []
-        if not candidates:
+        pieces = []
+
+        for candidate in candidates:
+            content = getattr(candidate, "content", None)
+            for part in (getattr(content, "parts", None) or []):
+                text = getattr(part, "text", None)
+                if isinstance(text, str):
+                    pieces.append(text)
+
+        if pieces:
+            return "".join(pieces)
+
+        try:
+            text = getattr(response, "text", None)
+            return text if isinstance(text, str) else ""
+        except Exception:
             return ""
-
-        content = getattr(candidates[0], "content", None)
-        parts = getattr(content, "parts", None) or []
-        pieces: list[str] = []
-
-        for part in parts:
-            part_text = getattr(part, "text", None)
-            if isinstance(part_text, str):
-                pieces.append(part_text)
-
-        return "".join(pieces)
 
     @staticmethod
     def _output_tokens_from_usage(response_or_chunk: Any) -> int | None:
@@ -221,46 +233,51 @@ class GoogleAdapter:
         self._record_output(self._output_tokens_from_usage(response))
         return self._response_text(response)
 
-    def stream_response(
-        self,
-        messages: Sequence[Mapping[str, Any]],
-        max_tokens: int | None = None,
-    ) -> Iterator[str]:
-        """Yield response fragments and account for input/output tokens."""
+    def stream_response(self, messages, max_tokens=None) -> Iterator[str]:
         self._record_input(messages)
         contents, config = self._config(messages, max_tokens)
 
-        stream = self.client.models.generate_content_stream(
-            model=self.provider_model_name,
-            contents=contents,
-            config=config,
-        )
-
-        fallback_chunk_count = 0
-        reported_output_tokens: int | None = None
+        text_chunks = 0
+        fallback_char_count = 0
+        reported_output_tokens = None
+        last_diagnostics = {}
 
         try:
+            stream = self.client.models.generate_content_stream(
+                model=self.provider_model_name,
+                contents=contents,
+                config=config,
+            )
+
             for chunk in stream:
+                last_diagnostics = _stream_diagnostics(chunk)
+
                 tokens = self._output_tokens_from_usage(chunk)
                 if tokens is not None:
                     reported_output_tokens = tokens
 
-                text = getattr(chunk, "text", None)
-                if not isinstance(text, str):
-                    text = self._response_text(chunk)
-
+                text = self._response_text(chunk)
                 if text:
-                    fallback_chunk_count += 1
+                    text_chunks += 1
+                    fallback_char_count += len(text)
                     yield text
+
         except Exception as exc:
             self._handle_provider_error(exc)
             raise
+        finally:
+            self._record_output(
+                reported_output_tokens
+                if reported_output_tokens is not None
+                else max(0, fallback_char_count // 4)
+            )
 
-        self._record_output(
-            reported_output_tokens
-            if reported_output_tokens is not None
-            else fallback_chunk_count
-        )
+        if text_chunks == 0:
+            raise EmptyModelResponseError(
+                "Gemini stream completed without text. "
+                f"model={self.provider_model_name!r}; "
+                f"diagnostics={last_diagnostics!r}"
+            )
 
     def chat_response_nobudget(
         self,
