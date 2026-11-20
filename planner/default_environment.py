@@ -15,6 +15,8 @@ from ..adapters.openai import OpenAIAdapter
 from ..adapters.gemini import GoogleAdapter
 from ..adapters.debug import DebugAdapter
 
+from .context import ContextAssembler, DirectContextService
+
 def openai_factory(model_id, row):
     return DebugAdapter(OpenAIAdapter.from_env(model_id.split("/", 1)[-1]), prefix=f"[{model_id}-DEBUG]")
 
@@ -52,6 +54,7 @@ class PlannerEnvironment:
 
         register_default_tools(self.registry)
         register_default_response_plans(self.registry)
+        self.direct_context = DirectContextService(ContextAssembler(self.registry, self.repository))
 
     def planner(self, conversation_id: str) -> Planner:
         if self.model_selector is None:

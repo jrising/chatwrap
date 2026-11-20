@@ -154,8 +154,7 @@ class Planner:
         context: PlannerContext | None = None,
     ) -> Response:
         request_context = self._request_context(messages, context, max_tokens)
-        selected_plan = self._select_plan(request_context)
-        plan, resolved = self._materialize_plan(selected_plan, request_context, max_tokens)
+        plan, resolved = self._select_plan_with_model(request_context, max_tokens)
         emit_progress(
             request_context,
             phase="selected_plan",
@@ -218,8 +217,7 @@ class Planner:
         context: PlannerContext | None = None,
     ) -> StreamResponse:
         request_context = self._request_context(messages, context, max_tokens)
-        selected_plan = self._select_plan(request_context)
-        plan, resolved = self._materialize_plan(selected_plan, request_context, max_tokens)
+        plan, resolved = self._select_plan_with_model(request_context, max_tokens)
         emit_progress(
             request_context,
             phase="selected_plan",
@@ -417,40 +415,49 @@ class Planner:
             decision_features=query_features(canonical_messages),
         )
 
-    def _select_plan(self, context: PlannerContext) -> PlanSpec:
-        prompt_tokens = context.estimated_prompt_tokens or 0
+    def _select_plan_with_model(
+            self,
+            context: PlannerContext,
+            max_tokens: int | None,
+    ) -> tuple[PlanSpec, ResolvedModel]:
         candidates: list[PlanSpec] = []
+        resolutions: dict[tuple[str, str], ResolvedModel] = {}
         rejections: dict[str, str] = {}
 
         for plan in self.registry.eligible_plans(context):
+            key = (plan.plan_id, plan.version)
             try:
-                if self._plan_allowed(plan, context):
-                    candidates.append(plan)
-                else:
-                    rejections[f"{plan.plan_id}@{plan.version}"] = "not allowed"
+                self._check_static_plan_policy(plan, context)
+                resolutions[key] = self._resolve_model_for_plan(
+                    plan, context, max_tokens
+                )
+                candidates.append(plan)
             except Exception as exc:
                 rejections[f"{plan.plan_id}@{plan.version}"] = (
                     f"{type(exc).__name__}: {exc}"
                 )
 
         if not candidates:
-            raise RuntimeError(
-                "No eligible execution plans are available. "
-                f"Rejections: {rejections}"
+            raise RuntimeError(f"No eligible execution plans: {rejections}")
+
+        records = [
+            record
+            for plan in candidates
+            for record in self.repository.response_records_for_plan(
+                    plan.plan_id, plan.version
             )
+        ]
 
-        records: list[ResponseRecord] = []
-        for plan in candidates:
-            records.extend(
-                self.repository.response_records_for_plan(
-                    plan.plan_id,
-                    plan.version,
-                )
-            )
+        selected = self.selector.select_plan(context, candidates, records)
+        resolved = resolutions[(selected.plan_id, selected.version)]
 
-        return self.selector.select_plan(context, candidates, records)
+        return replace(
+            selected,
+            model_id=resolved.model_id,
+            model_version=resolved.version,
+        ), resolved
 
-    def _plan_allowed(self, plan: PlanSpec, context: PlannerContext) -> bool:
+    def _check_static_plan_policy(self, plan: PlanSpec, context: PlannerContext) -> bool:
         if plan.risk_policy is not None:
             if (
                     plan.risk_policy.min_quality is not None
@@ -461,9 +468,6 @@ class Planner:
             if plan.risk_policy.require_grounding and not plan.tool_bindings:
                 return False
 
-        self._resolve_model_for_plan(
-            plan, context, context.preferred_completion_tokens
-        )
         return True
 
     def _resolve_model_for_plan(
@@ -509,22 +513,23 @@ class Planner:
             context.task_class or "default",
         )
 
-        try:
-            explanation = self.model_selector.explain(
-                messages=context.metadata["messages"],
-                max_tokens=max_tokens,
-                purpose=purpose,
-                evidence_key=evidence_key,
-                benchmark_profile=benchmark_profile,
-                **request)
-            row = explanation.candidates[0]
-            status = "OK" if row.allowed else f"REJECTED: {row.rejection_reason}"
-            print(f"\n{row.model_id}@{row.version}  [{status}]")
-            print(f"  score: {row.score:.4f}" if row.score is not None else "  score: n/a")
-            for name, value in row.components.items():
-                print(f"  {name}: {value}")
-        except Exception:
-            traceback.print_exc()
+        if context.metadata.get("debug_model_selection", False):
+            try:
+                explanation = self.model_selector.explain(
+                    messages=context.metadata["messages"],
+                    max_tokens=max_tokens,
+                    purpose=purpose,
+                    evidence_key=evidence_key,
+                    benchmark_profile=benchmark_profile,
+                    **request)
+                row = explanation.candidates[0]
+                status = "OK" if row.allowed else f"REJECTED: {row.rejection_reason}"
+                print(f"\n{row.model_id}@{row.version}  [{status}]")
+                print(f"  score: {row.score:.4f}" if row.score is not None else "  score: n/a")
+                for name, value in row.components.items():
+                    print(f"  {name}: {value}")
+            except Exception:
+                traceback.print_exc()
         
         return self.model_selector.resolve(
             messages=context.metadata["messages"],

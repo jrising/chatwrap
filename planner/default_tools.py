@@ -67,10 +67,7 @@ def register_default_tools(registry: Registry) -> None:
         name="retrieve_memory_context",
         description="Retrieve relevant conversational memory.",
         fn=memory_tool.retrieve_memory_context,  # ToolInvocation -> ToolResult
-        config={
-            "defaults": {"max_items": 12},
-            "options": {"strategy": ["recent", "semantic", "hybrid"]},
-        },
+        config=memory_tool.tool_info.config,
         quality_prior=0.7,
         cost_estimate=0.0,
         metadata={

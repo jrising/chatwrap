@@ -8,6 +8,7 @@ from typing import Any, Callable, Iterable, Mapping
 from openai import OpenAI
 
 from .planner import PlannerEnvironment, PlannerContext
+from .planner.context import ContextAssembler
 from . import chatlog
 import utils
 
@@ -25,8 +26,8 @@ def stream_events(input_text, past_messages, log_filename, history_text="",
     print(input_text)
 
     if custom_model:
-        messages = create_chat(input_text, past_messages, history_text=history_text, custom_system=custom_system)
-
+        messages = create_chat(input_text, past_messages, history_text="", custom_system=custom_system)
+        
         max_completion_tokens = 3000
         if custom_model == 'cheap':
             model = 'gpt-5-nano'
@@ -37,6 +38,15 @@ def stream_events(input_text, past_messages, log_filename, history_text="",
             model = custom_model
             
         utils.fillin_training_end(messages, model)
+
+        messages, context_info = environment.direct_context.prepare_messages(
+            messages,
+            conversation_id=log_filename,
+            user_id=user_id,
+            history_text=history_text,
+            max_tokens=max_completion_tokens,
+        )
+
         print(model)
         completion = client.chat.completions.create(model=model, messages=messages,
                                                     stream=True, max_completion_tokens=max_completion_tokens,

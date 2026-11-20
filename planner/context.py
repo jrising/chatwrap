@@ -46,6 +46,7 @@ class ContextAssembler:
         effective = list(canonical)
         memory = self._retrieve_memory(base)
 
+        print(memory)
         if memory["text"]:
             effective = self._inject_memory(effective, memory["text"])
 
@@ -126,7 +127,11 @@ class ContextAssembler:
                     ToolInvocation(
                         operation_id=f"context:{uuid.uuid4()}",
                         conversation_id=context.conversation_id or "",
-                        arguments={},
+                        arguments={
+                            "messages": list(
+                                context.metadata.get("canonical_messages", ())
+                            ),
+                        },
                         config=config,
                         context=context,
                     )
@@ -233,3 +238,47 @@ class ContextAssembler:
     @staticmethod
     def _estimate_tokens(value: Any) -> int:
         return max(1, len(json.dumps(value, default=str)) // 4)
+
+class DirectContextService:
+    """Fail-open context preparation for non-planner model calls."""
+
+    def __init__(self, assembler: ContextAssembler) -> None:
+        self.assembler = assembler
+
+    def prepare_messages(
+        self,
+        messages: Sequence[Mapping[str, Any]],
+        *,
+        conversation_id: str,
+        user_id: str | None = None,
+        history_text: str = "",
+        max_tokens: int | None = None,
+    ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+        context = PlannerContext(
+            user_id_for_memory=user_id or "",
+            current_timestamp=time.time(),
+            history_list_raw_data=history_text,
+            metadata={},
+        )
+
+        try:
+            assembled = self.assembler.assemble(
+                messages,
+                conversation_id=conversation_id,
+                context=context,
+                max_tokens=max_tokens,
+                decision_features=(),
+            )
+            return (
+                list(assembled.metadata["effective_messages"]),
+                {
+                    "memory_retrieval": assembled.metadata.get("memory_retrieval", []),
+                    "artifact_ids": assembled.metadata.get("context_artifact_ids", []),
+                },
+            )
+        except Exception as exc:
+            # Deliberately fail open: a chat request must survive a broken
+            # retrieval system. Log this properly rather than print().
+            return [dict(message) for message in messages], {
+                "memory_retrieval_error": f"{type(exc).__name__}: {exc}",
+            }
